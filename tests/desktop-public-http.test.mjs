@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
+import {createHash} from 'node:crypto';
 import { createPublicFetcher, isPublicAddress, publicUrl } from '../desktop/public-http.mjs';
+import {createPodcastSources,parsePodcastFeed} from '../desktop/podcast-sources.mjs';
 import {createCaptionShortLinkResolver} from '../desktop/caption-short-link.mjs';
 const allowed=new Set(['text/plain']);
 function fakeTransport(responses) {
@@ -142,6 +144,12 @@ test('partial or rejected consumers do not produce a successful download receipt
   const t=fakeTransport([{body:'abc'}]);await assert.rejects(createPublicFetcher({lookup,request:t.request})('https://example.com/audio',{types:allowed,consume}));
  }
 });
+test('storage exhaustion during streaming does not report a network failure or a private path',async()=>{
+ const t=fakeTransport([{body:'abc'}]);
+ await assert.rejects(createPublicFetcher({lookup,request:t.request})('https://example.com/audio',{
+  types:allowed,consume:async()=>{throw Object.assign(Error('PRIVATE/path'),{code:'ENOSPC'});}
+ }),error=>error.code==='SOURCE_STORAGE'&&/磁盘空间不足/.test(error.message)&&!error.message.includes('PRIVATE'));
+});
 test('stream abort waits for consumer cleanup before rejecting the operation',async()=>{
  const controller=new AbortController();let cleaned=false;
  const t=fakeTransport([{body:'abc'}]);
@@ -168,5 +176,147 @@ test('stream progress failures reject the consumer before commit and wait for cl
   assert.equal(committed,false);
   assert.equal(cleaned,true);
   assert.deepEqual(received,failure==='chunk'?['first']:['first','second']);
+ }
+});
+
+const audioURL='https://cdn.example.org/episode.mp3';
+const digest=url=>createHash('sha256').update(url).digest('hex');
+const prefix={offset:3,totalBytes:8,type:'audio/mpeg',etag:'"v1"',urlHash:digest(audioURL)};
+const suffix={'content-type':'audio/mpeg','content-range':'bytes 3-7/8','content-length':'5',etag:'"v1"'};
+const complete={body:'abcdefgh',headers:{'content-type':'audio/mpeg','content-length':'8',etag:'"v2"'}};
+function mediaTransport(responses){
+ const {request,calls}=fakeTransport(responses);
+ const sources=createPodcastSources({fetchResource:createPublicFetcher({lookup,request})});
+ const progress=[],consumed=[];
+ const download=(data={url:audioURL},options={})=>sources.downloadMedia(data,{
+  resume:prefix,onProgress:value=>progress.push(value),consume:async({transfer,size,body})=>{
+   const pieces=[];
+   for await(const bytes of body)pieces.push(bytes);
+   consumed.push({transfer,size,text:Buffer.concat(pieces).toString()});
+  },...options
+ });
+ return {download,calls,progress,consumed};
+}
+test('validated media suffixes keep full size and cumulative progress with or without Content-Length',async()=>{
+ for(const length of ['5',undefined]){
+  const t=mediaTransport([{status:206,headers:{...suffix,'content-length':length},body:'defgh'}]);
+  const receipt=await t.download();
+  assert.equal(receipt.size,8);
+  assert.equal(receipt.transfer,undefined);
+  assert.equal(t.calls[0].options.headers.Range,'bytes=3-');
+  assert.equal(t.calls[0].options.headers['If-Range'],'"v1"');
+  assert.deepEqual(t.progress,[{receivedBytes:3,totalBytes:8},{receivedBytes:8,totalBytes:8}]);
+  assert.deepEqual(t.consumed,[{transfer:prefix,size:8,text:'defgh'}]);
+ }
+});
+test('If-Range full responses replace the prefix and only strong, known-sized media can be checkpointed',async()=>{
+ for(const etag of ['"v2"',undefined,'W/"weak"','unquoted','"invalid space"','"embedded"quote"','"line\nbreak"','"'+'a'.repeat(511)+'"']){
+  const t=mediaTransport([{...complete,headers:{...complete.headers,etag}}]);
+  await t.download();
+  assert.equal(t.calls.length,1);
+  assert.equal(t.progress[0].receivedBytes,0);
+  assert.deepEqual(t.consumed,[{text:complete.body,size:8,transfer:etag==='"v2"'?{...prefix,offset:0,etag}:undefined}]);
+ }
+ const unknown=mediaTransport([{...complete,headers:{...complete.headers,'content-length':undefined}}]);
+ await unknown.download();
+ assert.deepEqual(unknown.consumed,[{text:complete.body,size:undefined,transfer:undefined}]);
+});
+test('a rejected or inconsistent byte range retries once without If-Range, before consuming any body',async()=>{
+ for(const mismatch of [
+  {etag:'"v2"'},{etag:undefined},{etag:'W/"v1"'},{'content-type':'audio/mp4'},{'content-encoding':'gzip'},
+  {'content-length':'6'},{'content-length':'invalid'},{'content-range':'bytes 3-7/9'},
+  {'content-range':'bytes 2-7/8'},{'content-range':'bytes 3-6/8'},{'content-range':undefined},null
+ ]){
+  const first=mismatch?{status:206,headers:{...suffix,...mismatch},body:'wrong'}:{status:416};
+  const t=mediaTransport([first,complete]);
+  await t.download();
+  assert.equal(t.calls.length,2);
+  assert.equal(t.calls[1].options.headers.Range,undefined);
+  assert.equal(t.calls[1].options.headers['If-Range'],undefined);
+  assert.equal(t.calls[0].options.signal,t.calls[1].options.signal,'the original deadline is retained');
+  assert.deepEqual(t.progress.map(p=>p.receivedBytes),[0,8]);
+  assert.deepEqual(t.consumed,[{transfer:{...prefix,offset:0,etag:'"v2"'},size:8,text:complete.body}]);
+ }
+ for(const status of [206,416]){
+  const t=mediaTransport([{status:416},{status,headers:suffix},complete]);
+  await assert.rejects(t.download(),{code:'SOURCE_HTTP'});
+  assert.equal(t.calls.length,2);
+  assert.equal(t.consumed.length,0);
+ }
+});
+test('a range request does not retry failed access or an interrupted, empty or oversized stream',async()=>{
+ for(const response of [{status:403},{status:429},{status:206,body:'shorter',headers:suffix},
+   {status:206,chunks:[],headers:suffix},{status:206,body:'def',headers:suffix},{status:200,headers:suffix}]){
+  const t=mediaTransport([response,complete]);
+  await assert.rejects(t.download());
+  assert.equal(t.calls.length,1);
+  assert.equal(t.consumed.length,0);
+ }
+});
+test('only the exact final URL gets range headers, never another redirect hop or the publisher feed',async()=>{
+ const feedUrl='https://publisher.example.org/feed.xml',mediaUrl='https://publisher.example.org/episode';
+ const body='<rss><channel><item><guid>episode</guid><enclosure url="'+mediaUrl+'" type="audio/mpeg"/></item></channel></rss>';
+ const episodeId=parsePodcastFeed(body,feedUrl).episodes[0].id;
+ const feed={body,headers:{'content-type':'application/rss+xml'}};
+ const t=mediaTransport([feed,{status:302,headers:{location:audioURL}},{status:206,headers:suffix,body:'defgh'}]);
+ await t.download({feedUrl,episodeId,mediaUrl});
+ assert.deepEqual(t.calls.map(call=>call.options.headers['If-Range']),[undefined,undefined,prefix.etag]);
+ assert.deepEqual(t.calls.map(call=>call.options.headers.Range),[undefined,undefined,'bytes=3-']);
+ const moved=audioURL+'?version=2';
+ const changed=mediaTransport([{status:302,headers:{location:moved}},complete]);
+ await changed.download();
+ assert.equal(changed.calls[1].options.headers['If-Range'],undefined);
+ assert.equal(changed.consumed[0].transfer.urlHash,digest(moved));
+ assert.equal(changed.consumed[0].transfer.offset,0);
+ const stale=mediaTransport([feed,complete]);
+ await assert.rejects(stale.download({feedUrl,episodeId,mediaUrl:audioURL}),{code:'SOURCE_IDENTITY'});
+ assert.equal(stale.calls.length,1);
+});
+test('invalid, over-budget and client-supplied resume data never control a request',async()=>{
+ for(const bad of [{offset:0},{offset:3.5},{offset:8},{totalBytes:9},{etag:'W/"v1"'},{etag:'"ok"\r\nCookie: X'},
+   {type:'text/html'},{urlHash:digest(audioURL+'?other=1')},null]){
+  const t=mediaTransport([complete]);
+  await t.download({url:audioURL,maxBytes:8,resume:prefix},{resume:bad?{...prefix,...bad}:undefined});
+  assert.equal(t.calls[0].options.headers.Range,undefined);
+  assert.equal(t.calls[0].options.headers['If-Range'],undefined);
+  assert.equal(t.consumed[0].transfer.offset,0);
+ }
+ const t=mediaTransport([complete]);
+ assert.equal((await t.download({url:audioURL},{consume:undefined})).body.toString(),complete.body);
+ assert.equal(t.calls[0].options.headers.Range,undefined);
+});
+test('aborting or losing a resumed stream while chapters are pending releases the lookup without publishing a suffix',async()=>{
+ for(const failure of ['cancel','disconnect']){
+  const controller=new AbortController(),started=Promise.withResolvers();
+  const feedUrl='https://publisher.example.org/feed.xml';
+  const rss='<rss xmlns:p="https://podcastindex.org/namespace/1.0"><channel><item><guid>episode</guid><enclosure url="'+audioURL+'" type="audio/mpeg"/><p:chapters url="https://publisher.example.org/chapters.json"/></item></channel></rss>';
+  const episodeId=parsePodcastFeed(rss,feedUrl).episodes[0].id;
+  let chapterSignal,consumed=false;
+  const fetchResource=createPublicFetcher({lookup,request:(url,options,callback)=>{
+   const req=new EventEmitter();
+   req.end=()=>{
+    if(url.pathname.endsWith('.json')){
+     chapterSignal=options.signal;
+     chapterSignal.addEventListener('abort',()=>req.emit('error',Error('aborted')),{once:true});
+     return;
+    }
+    if(url.href===feedUrl){
+     callback(Object.assign(Readable.from([Buffer.from(rss)]),{headers:{'content-type':'application/rss+xml'},statusCode:200}));
+     return;
+    }
+    const stream=Object.assign(new Readable({read(){}}),{headers:suffix,statusCode:206});
+    callback(stream);
+    started.resolve(stream);
+   };
+   return req;
+  }});
+  const sources=createPodcastSources({fetchResource});
+  const job=sources.downloadMedia({feedUrl,episodeId,mediaUrl:audioURL},{signal:controller.signal,resume:prefix,consume:async()=>{consumed=true;}});
+  const rejected=assert.rejects(job,{code:failure==='cancel'?'SOURCE_CANCELLED':'SOURCE_TRANSFER'});
+  const stream=await started.promise;
+  if(failure==='cancel')controller.abort();else stream.destroy(Error('PRIVATE'));
+  await rejected;
+  assert.equal(chapterSignal.aborted,true);
+  assert.equal(consumed,false);
  }
 });

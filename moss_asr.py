@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 import sys
 
-from audio_pipeline import (_directory, _file_digest, _wav_frames, plan_chunks,
+from audio_pipeline import (AudioFiles, _directory, _file_digest, _wav_frames, plan_chunks,
                             prepare_audio, write_chunk)
 from transcript import save_document
 
@@ -151,9 +151,36 @@ def _capture(generated, budget, identity):
                 'prompt_tps', 'generation_tps')}}
 
 
+def _checkpoint_directory(directory, manifest):
+    """Keep fixed blocks from different code revisions isolated on upgrade."""
+    marker = directory / 'manifest.json'
+    if marker.exists():
+        previous = json.loads(marker.read_text())
+        if previous == manifest:
+            return directory
+        # Only code may change. Keep source, model, runtime and options binding
+        # the work root, and require the exact manifest before reusing blocks.
+        runtime = previous.get('runtime') if isinstance(previous, dict) else None
+        fields = ('adapter_sha256', 'audio_pipeline_sha256')
+        if not isinstance(runtime, dict) or not all(
+                isinstance(runtime.get(k), str) and re.fullmatch('[0-9a-f]{64}', runtime[k]) for k in fields):
+            raise ValueError('MOSS work directory belongs to different input/options')
+        current = {k: manifest['runtime'][k] for k in fields}
+        if {**previous, 'runtime': {**runtime, **current}} != manifest:
+            raise ValueError('MOSS work directory belongs to different input/options')
+        directory = directory / 'versions' / _digest(manifest)
+        marker = directory / 'manifest.json'
+        if marker.exists():
+            if json.loads(marker.read_text()) != manifest:
+                raise ValueError('MOSS checkpoint manifest identity differs')
+            return directory
+    save_document(manifest, marker)
+    return directory
+
+
 def run_moss_pipeline(source: Path, *, model_path: str | Path, work_dir: Path,
                       title: str = '', hotwords: list | None = None,
-                      progress=None, chunk_seconds: float = CHUNK_SECONDS):
+                      progress=None, chunk_seconds: float = CHUNK_SECONDS, audio_files=None):
     """Run/resume one complete local recipe without external speaker/alignment.
 
     ``progress(index, total)`` uses zero-based indexes, like run_audio_pipeline.
@@ -171,23 +198,20 @@ def run_moss_pipeline(source: Path, *, model_path: str | Path, work_dir: Path,
         raise ValueError('MOSS processing blocks must be positive and at most 30 minutes')
     prompt = _prompt(title, hotwords)
     runtime = _runtime_identity(model_path)
-    source_hash = _file_digest(source)
+    audio_files = audio_files or AudioFiles()
+    source_hash = audio_files.digest(source)
     manifest = {'version': VERSION, 'source_sha256': source_hash, 'runtime': runtime,
                 'chunk_seconds': chunk_seconds, 'context_seconds': 0, 'prompt': prompt,
                 'generation': {'max_tokens': 'min(65536,max(4096,ceil(duration*16)+1024))',
                                'temperature': 0.0, 'top_p': 1.0, 'top_k': 0,
                                'min_p': 0.0, 'repetition_penalty': None,
                                'prefill_step_size': 4096}}
-    with _directory(work_dir) as directory:
-        directory = Path(directory)
-        marker = directory / 'manifest.json'
-        if marker.exists() and json.loads(marker.read_text()) != manifest:
-            raise ValueError('MOSS work directory belongs to different input/options')
-        save_document(manifest, marker)
-        audio = prepare_audio(source, directory)
+    with _directory(work_dir) as root:
+        directory = _checkpoint_directory(root, manifest)
+        audio = prepare_audio(source, root, audio_files=audio_files)
         frames = _wav_frames(audio)
-        audio_identity = {'sha256': _file_digest(audio), 'frames': frames, 'sample_rate': 16000}
-        audio_marker = directory / 'prepared-audio.json'
+        audio_identity = {'sha256': audio_files.digest(audio), 'frames': frames, 'sample_rate': 16000}
+        audio_marker = root / 'prepared-audio.json'
         if audio_marker.exists() and json.loads(audio_marker.read_text()) != audio_identity:
             raise ValueError('Prepared MOSS audio changed')
         save_document(audio_identity, audio_marker)
@@ -254,6 +278,7 @@ def run_moss_pipeline(source: Path, *, model_path: str | Path, work_dir: Path,
                 clip.unlink(missing_ok=True)
         if _file_digest(source) != source_hash:
             raise ValueError('Source media changed during MOSS transcription')
+        audio_files.release_pcm()
         return {'language': None, 'languages': [], 'segments': output,
                 'alignment_warning': None,
                 'pipeline': {'version': VERSION, 'chunks': len(chunks),

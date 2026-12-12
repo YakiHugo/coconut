@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,link,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Readable} from 'node:stream';
 import {createLibraryStore} from '../desktop/library-store.mjs';
@@ -13,14 +13,15 @@ const document={key:'episode',title:'Fixture',source_url:'https://example.test/e
 const output={schema_version:1,title:'Fixture',segments:[{id:'one',start:0,end:1,text:'Fixture only'}]};
 const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 async function until(fn,p){for(let i=0;i<150;i++){const v=await fn();if(p(v))return v;await delay(10);}throw Error('timeout');}
-async function fixture(t,{type='audio/mpeg',broken=false,failASR=false,failFirstASR=false,failAfterSave=false,beforeConsume,prepareContext,sourceContext}={}){
+async function fixture(t,{type='audio/mpeg',broken=false,failASR=false,failFirstASR=false,failAfterSave=false,beforeConsume,beforeASR,prepareContext,sourceContext}={}){
  const dir=await mkdtemp(path.join(tmpdir(),'combined-')),library=await createLibraryStore({directory:dir});
  const commit=doc=>library.commit({protocolVersion:1,epoch:library.describe().epoch,key:doc.key,receiptKey:randomUUID(),expected:library.get(doc.key)?.token||null,action:'put',document:doc});
  commit(sourceContext?{...document,transcription_context:sourceContext}:document);
  const media=await createSourceMediaStore({directory:path.join(dir,'media'),libraryStore:library}),eof=gate();let normal=0,downloads=0,lastInput;
  const transcriber={profile:{backend:'qwen-mlx'},status:async()=>({available:true,local_only:true,model_download:false}),run:async options=>{
   normal++;lastInput=options;
-  assert.ok(await media.read(document.key));
+  assert.equal(createHash('sha256').update(await readFile(options.inputPath)).digest('hex'),options.sha256);
+  await beforeASR?.(options);
   if(failASR||failFirstASR&&normal===1)throw Error('fixture model failure');
   await writeFile(path.join(options.workDirectory,'result.json'),JSON.stringify(output));
  }};
@@ -30,6 +31,12 @@ async function fixture(t,{type='audio/mpeg',broken=false,failASR=false,failFirst
  const request=(kind='download_transcribe',id=randomUUID())=>({protocolVersion:1,operation_id:id,libraryId:library.describe().epoch,key:document.key,source:media.owner(document.key).source,kind,consent:true,localOnly:true,acquisitionMode:'incremental-experimental-v1'});
  t.after(async()=>{eof.resolve();await jobs.shutdown();await media.shutdown();library.close();await rm(dir,{recursive:true,force:true});});
  return {options,jobs,media,commit,eof,request,get normal(){return normal;},get downloads(){return downloads;},get lastInput(){return lastInput;}};
+}
+async function transcribeSavedProject(f,key='second'){
+ const other={...document,key,source_url:'https://example.test/'+key};f.commit(other);
+ const source=f.media.owner(key).source;
+ await f.media.save(key,source,Readable.from([key]),{type:'audio/mpeg',name:'saved.mp3'});
+ return f.jobs.create({...f.request('transcribe'),key,source,after_transcription_review:false});
 }
 test('complete-file inference waits for a sealed source and keeps nonce deduplication',async t=>{
  const f=await fixture(t),a=await f.jobs.create(f.request());await until(()=>f.downloads,Boolean);
@@ -42,9 +49,9 @@ test('complete-file inference waits for a sealed source and keeps nonce deduplic
 
 test('authorized publisher metadata is prepared during download before local ASR',async t=>{
  const context={source_url:document.source_url,description:'Published roster: Alice and Bob.'};
- const started=gate(),prepared=gate();
+ const started=gate(),prepared=gate();let preparations=0;
  const f=await fixture(t,{sourceContext:context,prepareContext:async source=>{
-  started.resolve();await prepared.promise;
+  preparations++;started.resolve();await prepared.promise;
   return {...source,speaker_identity_evidence:{expected_speakers:2,speakers:[{name:'Alice',role:'主持人'},{name:'Bob',role:'嘉宾'}]},
    transcription_glossary:[{term:'Fixture',source:source.source_url}]};
  }});
@@ -53,7 +60,7 @@ test('authorized publisher metadata is prepared during download before local ASR
   await started.promise;await until(()=>f.downloads,Boolean);assert.equal(f.normal,0);
   prepared.resolve();f.eof.resolve();
   await until(()=>f.jobs.get(job.id),j=>j.state==='ready');
-  assert.equal(f.lastInput.speakerCount,2);
+  assert.equal(preparations,1);assert.equal(f.lastInput.speakerCount,2);
   assert.deepEqual(f.lastInput.hotwords,['Alice','Bob','Fixture']);
   assert.deepEqual(f.lastInput.context.participants.map(p=>p.name),['Alice','Bob']);
  }finally{prepared.resolve();}
@@ -90,11 +97,65 @@ test('sealed-media failed inference retry uses local complete file, without redo
  await f.jobs.action(j.id,'retry');await until(()=>f.jobs.get(j.id),j=>j.state==='ready');assert.equal(f.downloads,1);assert.equal(f.normal,2);
 });
 test('explicit local flags and no model/review override are required',async t=>{const f=await fixture(t);for(const extra of [{localOnly:false},{acquisitionMode:'other'},{review:{provider:'codex'}},{profile:{}},{model:'remote'}])await assert.rejects(f.jobs.create({...f.request(),...extra}));assert.equal(f.downloads,0);});
-test('combined atomically holds inference lane while download is gated',async t=>{
- const f=await fixture(t),j=await f.jobs.create(f.request());await until(()=>f.downloads,Boolean);
- const second={...document,key:'second',source_url:'https://example.test/second'};f.commit(second);await f.media.save(second.key,f.media.owner(second.key).source,Readable.from([Buffer.from('second')]),{type:'audio/mpeg',name:'second.mp3'});
- const next=await f.jobs.create({...f.request('transcribe'),key:second.key,source:f.media.owner(second.key).source});await delay(25);assert.equal((await f.jobs.get(next.id)).state,'queued');assert.equal(f.normal,0);
- f.eof.resolve();await until(()=>f.jobs.get(j.id),j=>j.state==='ready');await until(()=>f.jobs.get(next.id),j=>j.state==='ready');assert.equal(f.normal,2);
+test('combined download and inference release each lane for other projects',async t=>{
+ const release=gate(),order=[],f=await fixture(t,{beforeASR:async({workDirectory})=>{
+  order.push(path.basename(workDirectory));await release.promise;
+ }});
+ try{
+  const job=await f.jobs.create(f.request());await until(()=>f.downloads,Boolean);
+  const next=await transcribeSavedProject(f);
+  await until(()=>f.normal,n=>n===1);
+  assert.equal((await f.jobs.get(next.id)).state,'running');assert.equal((await f.jobs.get(job.id)).mediaReady,false);
+
+  const waiting=await transcribeSavedProject(f,'waiting');
+  assert.equal((await f.jobs.get(waiting.id)).state,'queued');
+  await until(Date.now,now=>now>waiting.created);
+  f.eof.resolve();await until(()=>f.jobs.get(job.id),j=>j.mediaReady&&j.state==='queued');
+  const third={...document,key:'third'};f.commit(third);
+  const download=await f.jobs.create({...f.request('download'),key:third.key,source:f.media.owner(third.key).source});
+  await until(()=>f.jobs.get(download.id),j=>j.state==='ready');assert.equal(f.normal,1);
+  release.resolve();
+  for(const id of [next.id,waiting.id,job.id])await until(()=>f.jobs.get(id),j=>j.state==='ready');
+  assert.deepEqual(order,[next.id,waiting.id,job.id]);
+ }finally{release.resolve();}
+});
+
+test('cancelling a sealed combined job releases its binding and retry reuses the audio',async t=>{
+ const release=gate(),f=await fixture(t,{beforeASR:()=>release.promise});
+ try{
+  const active=await transcribeSavedProject(f);
+  await until(()=>f.normal,Boolean);
+  const combined=await f.jobs.create(f.request());
+  f.eof.resolve();await until(()=>f.jobs.get(combined.id),j=>j.mediaReady&&j.state==='queued');
+  const download=await f.jobs.create(f.request('download'));
+  assert.equal((await f.jobs.get(download.id)).state,'queued');assert.equal(f.downloads,1);
+  await f.jobs.action(combined.id,'cancel');
+  await until(()=>f.jobs.get(download.id),j=>j.state==='ready');
+  assert.equal((await f.jobs.get(combined.id)).state,'cancelled');
+  release.resolve();await until(()=>f.jobs.get(active.id),j=>j.state==='ready');
+  assert.equal(f.normal,1);
+  await f.jobs.action(combined.id,'retry');await until(()=>f.jobs.get(combined.id),j=>j.state==='ready');
+  assert.equal(f.downloads,2);assert.equal(f.normal,2);
+ }finally{release.resolve();}
+});
+
+test('shutdown interrupts a combined job waiting for inference and retry resumes from its receipt',async t=>{
+ let runs=0,contextSignal;
+ const f=await fixture(t,{sourceContext:{source_url:document.source_url,description:'Publisher roster'},
+  beforeASR:async({signal})=>{if(++runs===1)await delay(10000,null,{signal});},
+  prepareContext:async(doc,{signal})=>{if(!contextSignal){contextSignal=signal;await delay(10000,null,{signal});}return doc;}});
+ const active=await transcribeSavedProject(f);
+ await until(()=>runs,Boolean);
+ const combined=await f.jobs.create({...f.request(),after_transcription_review:'codex'});
+ f.eof.resolve();await until(()=>f.jobs.get(combined.id),j=>j.mediaReady&&j.state==='queued');
+ await f.jobs.shutdown();assert.equal(contextSignal.aborted,true);
+ const reopened=await createSourceJobs(f.options);
+ try{
+  for(const id of [active.id,combined.id])assert.equal((await reopened.get(id)).state,'interrupted');
+  assert.equal(runs,1);
+  await reopened.action(combined.id,'retry');await until(()=>reopened.get(combined.id),j=>j.state==='ready');
+  assert.equal(runs,2);assert.equal(f.downloads,1);
+ }finally{await reopened.shutdown();}
 });
 
 test('deduplicated nonce has durable verifiable receipt and rejects nonce retargeting',async t=>{const f=await fixture(t),first=await f.jobs.create(f.request()),request=f.request(),second=await f.jobs.create(request);assert.equal(second.id,first.id);assert.equal(second.requestedOperationId,request.operation_id);assert.equal((await f.jobs.get(request.operation_id)).id,first.id);await assert.rejects(f.jobs.create({...request,kind:'download'}),/另一份来源/);f.eof.resolve();});

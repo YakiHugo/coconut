@@ -145,12 +145,68 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
-def _file_digest(path):
+def _file_signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _file_digest(path, *, signature=None):
     digest = hashlib.sha256()
     with path.open('rb') as stream:
+        if signature is not None and _file_signature(os.fstat(stream.fileno())) != signature:
+            raise ValueError('Audio changed during verification')
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(block)
     return digest.hexdigest()
+
+
+class AudioFiles:
+    """One job's verified files and its private links to shared normalized audio."""
+    def __init__(self):
+        self._files = {}
+        self._links = {}
+
+    def digest(self, path):
+        path = Path(path)
+        signature = _file_signature(path.stat())
+        previous = self._files.get(path)
+        if previous and previous[0] == signature:
+            return previous[1]
+        # Another worker may have linked the same PCM. Recheck the bytes on
+        # metadata changes, and never mix two different recordings in one job.
+        digest = _file_digest(path, signature=signature)
+        observed = _file_signature(path.stat())
+        if observed != signature and path in self._links:
+            signature = observed
+            if _file_digest(path, signature=signature) != digest:
+                raise ValueError('Audio changed during verification')
+            observed = _file_signature(path.stat())
+        if observed != signature or (previous and previous[1] != digest):
+            raise ValueError('Audio changed during verification')
+        self._files[path] = signature, digest
+        return digest
+
+    def _work_link(self, local, shared, source):
+        # Called under the cache lock. Only claim a separate work-directory
+        # entry, never the input, the cache entry itself or a symlink.
+        info = local.lstat()
+        if (stat.S_ISREG(info.st_mode) and os.path.samestat(info, shared.lstat())
+                and not local.parent.samefile(shared.parent) and not local.samefile(source)):
+            self._links[local] = info, shared
+        return local
+
+    def retained_path(self, path):
+        """Use the cache path in diagnostics instead of a transient work link."""
+        return self._links[path][1] if path in self._links else path
+
+    def release_pcm(self):
+        """After success, drop only our own link, even if the cache evicted its link."""
+        for local, (info, _) in self._links.items():
+            try:
+                if os.path.samestat(info, local.lstat()):
+                    local.unlink()
+            except FileNotFoundError:
+                pass
+        self._links.clear()
 
 
 @dataclass(frozen=True)
@@ -219,7 +275,7 @@ def _wav_frames(path):
         return stream.getnframes()
 
 
-def prepare_audio(source, directory, *, max_frames=None):
+def prepare_audio(source, directory, *, max_frames=None, audio_files=None):
     cache = os.environ.get('COCONUT_PCM_CACHE')
     # Only server-owned immutable assets enter the shared cache. Ordinary
     # command-line paths retain their own work directory.
@@ -230,7 +286,8 @@ def prepare_audio(source, directory, *, max_frames=None):
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError('Unsafe PCM cache directory')
-    identity = _file_digest(source)
+    audio_files = audio_files or AudioFiles()
+    identity = audio_files.digest(source)
     if Path(source).stem != identity:
         raise ValueError('Saved audio identity changed')
     entry = root / identity
@@ -258,14 +315,14 @@ def prepare_audio(source, directory, *, max_frames=None):
                     if max_frames is not None and frames > max_frames:
                         raise RuntimeError('Decoded PCM frame limit exceeded')
                     if local.exists() and local.samefile(target):
-                        return local
+                        return audio_files._work_link(local, target, source)
                     temporary = local.with_name('audio.cache.partial.wav')
                     temporary.unlink(missing_ok=True)
                     try:
                         os.link(target, temporary)
                         temporary.replace(local)
                         os.utime(target)
-                        return local
+                        return audio_files._work_link(local, target, source)
                     except OSError as error:
                         if error.errno != errno.EXDEV:
                             raise
@@ -289,6 +346,7 @@ def prepare_audio(source, directory, *, max_frames=None):
             try:
                 local.chmod(0o600)
                 os.link(local, target)
+                audio_files._work_link(local, target, source)
             except OSError as error:
                 if error.errno != errno.EXDEV:
                     raise
@@ -626,7 +684,7 @@ def run_audio_pipeline(source: Path, backend: ASRBackend, *, work_dir=None, spea
                        chunk_seconds=600, context_seconds=5, local_only=False,
                        speaker_threshold=.72, speaker_margin=.08, progress=None,
                        expected_duration=None, minimum_duration=None,
-                       cancel_event=None, max_decoded_frames=None):
+                       cancel_event=None, max_decoded_frames=None, audio_files=None):
     """Run/resume either local ASR or an explicitly selected cloud adapter.
 
     Atomic ASR and acoustic checkpoints are separate. Completed paid chunks are
@@ -642,7 +700,8 @@ def run_audio_pipeline(source: Path, backend: ASRBackend, *, work_dir=None, spea
     registry = SpeakerRegistry(speaker_threshold, speaker_margin)
     with _directory(work_dir) as directory:
         directory = Path(directory)
-        manifest = {'version': VERSION, 'source_sha256': _file_digest(source),
+        audio_files = audio_files or AudioFiles()
+        manifest = {'version': VERSION, 'source_sha256': audio_files.digest(source),
                     'backend': backend.cache_key, 'local_only': local_only,
                     'chunk_seconds': chunk_seconds, 'context_seconds': context_seconds}
         marker = directory / 'manifest.json'
@@ -655,8 +714,7 @@ def run_audio_pipeline(source: Path, backend: ASRBackend, *, work_dir=None, spea
                 raise ValueError('Audio duration does not match the transcript source')
             if minimum_duration is not None and duration + 1 < minimum_duration:
                 raise ValueError('Transcript timing extends beyond the supplied audio')
-        audio = (prepare_audio(source, directory) if max_decoded_frames is None else
-                 prepare_audio(source, directory, max_frames=max_decoded_frames))
+        audio = prepare_audio(source, directory, max_frames=max_decoded_frames, audio_files=audio_files)
         frames = _wav_frames(audio)
         check_duration(frames)
         chunks = plan_chunks(frames, chunk_seconds, context_seconds)
@@ -739,6 +797,7 @@ def run_audio_pipeline(source: Path, backend: ASRBackend, *, work_dir=None, spea
             normalize_word_clocks(segment)
         check_cancel()
         languages = list(dict.fromkeys(languages))
+        audio_files.release_pcm()
         return {'language': languages[0] if len(languages) == 1 else None, 'languages': languages,
                 'segments': output, 'speaker_turns': speaker_turns,
                 'seam_recovery': seam_evidence,

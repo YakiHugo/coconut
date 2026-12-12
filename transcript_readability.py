@@ -229,12 +229,13 @@ def enhance_document(document: dict, audio: Path | None = None, *, punctuation: 
 
     cues = result['segments']
     if segmentation and embedding and audio and provenance.get('speaker_method') != 'recording-acoustic-v1':
-        from audio_pipeline import SAMPLE_RATE, _directory, _wav_frames, prepare_audio
+        from audio_pipeline import AudioFiles, SAMPLE_RATE, _directory, _wav_frames, prepare_audio
         from audio_speakers import diarize_recording, fuse_speakers
         segmentation_path, embedding_path = _model(segmentation), _model(embedding)
         print('[speakers] grouping voices locally', file=sys.stderr, flush=True)
         with _directory(work_dir) as directory:
-            pcm = prepare_audio(audio, directory)
+            audio_files = AudioFiles()
+            pcm = prepare_audio(audio, directory, audio_files=audio_files)
             duration = _wav_frames(pcm) / SAMPLE_RATE
             expected = document.get('media_duration')
             if expected and abs(expected-duration) > max(3.,expected*.005):
@@ -242,9 +243,10 @@ def enhance_document(document: dict, audio: Path | None = None, *, punctuation: 
             if max((cue['end'] for cue in cues), default=0) > duration+1.:
                 raise ValueError('Transcript timing extends beyond the supplied audio')
             turns = diarize_recording(pcm, directory / 'speakers', segmentation_path, embedding_path,
-                expected_speakers=speaker_count,
+                expected_speakers=speaker_count, audio_files=audio_files,
                 progress=lambda index,total: print(f'[speakers] chunk {index}/{total}', file=sys.stderr, flush=True))
-        cues[:] = fuse_speakers(cues, turns, split=split_speakers and all(not cue.get('speaker') for cue in cues))
+            cues[:] = fuse_speakers(cues, turns, split=split_speakers and all(not cue.get('speaker') for cue in cues))
+            audio_files.release_pcm()
         count = sum(bool(cue.get('speaker_id')) for cue in cues)
         provenance.update(speaker_method='recording-acoustic-v1', speaker_backend='sherpa-onnx',
                           speaker_model='pyannote-segmentation-3.0 + 3dspeaker-eres2net + recording-clusters-v1',

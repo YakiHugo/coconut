@@ -17,6 +17,7 @@ const TRANSCRIPT_TYPES=new Set(['text/vtt','application/x-subrip','application/s
 const JSON_TYPES=new Set(['application/json','text/javascript','application/javascript']);
 const FEED_IDENTITIES=Symbol('bounded publisher identity index');
 const FEED_SNAPSHOT_LIMITS=Object.freeze({entries:2,ttlMs:60000,sourceBytes:16*1024*1024});
+const CHAPTER_CACHE_ENTRIES=8;
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const plain=value=>String(value??'').replace(/<[^<>]*>/g,'').replace(/\s+/g,' ').trim();
 const small=value=>plain(value).slice(0,500);
@@ -267,13 +268,75 @@ export function matchAppleEpisode(results,collectionId,trackId,episodes,identity
   if(matches.length!==1||matches[0].identity_ambiguous)return null;
   return {episode:matches[0],matched_by:matches[0].id===guidHash?'publisher_guid':'enclosure_url'};
 }
+// Only normalized, optional chapters are shared. The caller still obtains the
+// episode from a checked feed and validates the enclosure before any media GET.
+function chapterReader(fetchResource,now) {
+  const recent=new Map(),pending=new Map();
+  async function read(url,signal) {
+    try{
+      const sidecar=await fetchResource(url,{signal,maxBytes:256*1024,timeoutMs:5000,
+        types:new Set(['application/json+chapters','application/json','text/plain'])});
+      const payload=JSON.parse(textBody(sidecar));
+      return Coconut.publisherChapters(Array.isArray(payload?.chapters)?payload.chapters.slice(0,500)
+        .map(item=>({start:item?.startTime,title:item?.title})):null);
+    }catch{return [];}
+  }
+  return function chapters(feedUrl,episode,signal) {
+    const key=hash(JSON.stringify([feedUrl,episode]));
+    const hit=recent.get(key),time=now();
+    if(hit&&time>=hit.checked&&time-hit.checked<FEED_SNAPSHOT_LIMITS.ttlMs)return hit.chapters;
+    recent.delete(key);
+    let request=pending.get(key);
+    if(!request){
+      request={controller:new AbortController(),waiters:new Set()};
+      pending.set(key,request);
+      read(episode.chapters_url,request.controller.signal).then(chapters=>{
+        if(pending.get(key)!==request)return;
+        pending.delete(key);
+        if(chapters.length){
+          if(recent.size>=CHAPTER_CACHE_ENTRIES)recent.delete(recent.keys().next().value);
+          recent.set(key,{checked:now(),chapters});
+        }
+        for(const receive of request.waiters)receive(chapters);
+      });
+    }
+    // Cancelling a subtitle check must not cancel a sibling media request.
+    return new Promise((resolve,reject)=>{
+      const receive=chapters=>{
+        signal?.removeEventListener('abort',cancel);
+        resolve(chapters);
+      };
+      const cancel=()=>{
+        request.waiters.delete(receive);
+        if(!request.waiters.size){
+          pending.delete(key);
+          request.controller.abort();
+        }
+        reject(signal.reason);
+      };
+      request.waiters.add(receive);
+      signal?.addEventListener('abort',cancel,{once:true});
+      if(signal?.aborted)cancel();
+    });
+  };
+}
 export function createPodcastSources({fetchResource=fetchPublic,now=Date.now,downloadPolicy=podcastDownloadPolicyFromEnvironment()}={}) {
   const policy=validatePodcastDownloadPolicy(downloadPolicy);
-  let active=0;
-  const bounded=async action=>{if(active>=PODCAST_LIMITS.concurrent)throw new Error('最多同时处理两个播客请求，请稍后重试');active++;try{return await action();}finally{active--;}};
-  // Completed publisher RSS snapshots only. Bounds are ceilings, not allocations.
-  // No shared in-flight work or client metadata; text/media always use real fetches.
+  function limitRequests(message) {
+    let active=0;
+    return async action=>{
+      if(active>=PODCAST_LIMITS.concurrent)throw new Error(message);
+      active++;
+      try{return await action();}finally{active--;}
+    };
+  }
+  // Slow media transfers must not prevent checking for an author's transcript.
+  const bounded=limitRequests('最多同时处理两个播客请求，请稍后重试');
+  const mediaTransfer=limitRequests('最多同时下载两个播客媒体，请稍后重试');
+  // RSS requests are independent. Only completed feed snapshots can be reused.
+  // Transcript and media bodies always use real fetches.
   const snapshots=new Map();let generation=0;
+  let readChapters=chapterReader(fetchResource,now);
   const copyFeed=value=>{
     const copy=structuredClone(value);
     if(value[FEED_IDENTITIES])Object.defineProperty(copy,FEED_IDENTITIES,{value:structuredClone(value[FEED_IDENTITIES])});
@@ -364,6 +427,7 @@ export function createPodcastSources({fetchResource=fetchPublic,now=Date.now,dow
     }
   }
   async function chosen(data,signal,reuse=false) {
+    const chaptersFor=readChapters;
     if(!data||typeof data.episodeId!=='string'||!/^[a-f0-9]{64}$/.test(data.episodeId))throw new PublicSourceError('SOURCE_IDENTITY','请先明确选择一集播客');
     const input=publicUrl(data.feedUrl);
     let url=input.href;
@@ -397,28 +461,23 @@ export function createPodcastSources({fetchResource=fetchPublic,now=Date.now,dow
       // outlive that list's display window.
       current={...current,feed_url:permanent};
     }
-    return {current,episode};
-  }
-  async function episodeContext(episode,signal) {
-    const context=episode.transcription_context;
-    if(!episode.chapters_url)return context;
-    try{
-      const sidecar=await fetchResource(episode.chapters_url,{signal,maxBytes:256*1024,timeoutMs:5000,
-        types:new Set(['application/json+chapters','application/json','text/plain'])});
-      const payload=JSON.parse(textBody(sidecar));
-      const chapters=Coconut.publisherChapters(Array.isArray(payload?.chapters)?payload.chapters.slice(0,500)
-        .map(item=>({start:item?.startTime,title:item?.title})):null);
-      if(chapters.length)return Coconut.transcriptionContext({...context,source_url:episode.source_url,platform:context?.platform||'podcast_rss',chapters});
-    }catch(error){if(signal?.aborted)throw error;}
-    return context;
+    async function getContext(caller=signal) {
+      checkSignal(caller);
+      const context=episode.transcription_context;
+      if(!episode.chapters_url)return context;
+      const chapters=await chaptersFor(current.feed_url,episode,caller);
+      checkSignal(caller);
+      return chapters.length?Coconut.transcriptionContext({...context,source_url:episode.source_url,platform:context?.platform||'podcast_rss',chapters}):context;
+    }
+    return {current,episode,getContext};
   }
   async function importEpisode(data, {signal,authorOnly=false}={}) {
-    const {current,episode}=await chosen(data,signal,true),available=episode.transcripts.filter(t=>t.supported);
+    const {current,episode,getContext}=await chosen(data,signal,true),available=episode.transcripts.filter(t=>t.supported);
     if(authorOnly&&!available.length)return episode.transcripts.length
       ? {status:'unavailable',message:'发布者声明的文字稿格式暂不支持'}
       : {status:'author_captions_absent'};
     if(!available.length){
-      const context=await episodeContext(episode,signal);
+      const context=await getContext();
       return {status:'needs_transcription',episode:context?{...episode,transcription_context:context}:episode,feed_url:current.feed_url,feed_checked_at:current.feed_checked_at,feed_reused:current.feed_reused,message:'此单集没有可导入的发布者时间戳文字稿；可选择合法字幕文件，不会自动识别或下载模型。'};
     }
     let transcript;
@@ -434,7 +493,7 @@ export function createPodcastSources({fetchResource=fetchPublic,now=Date.now,dow
     if(transcript.selection_conflict)throw new Error('发布者对同一文字稿地址提供了冲突标注，请选择其他文字稿或先听原声');
     const resource=await fetchResource(transcript.url,{signal,maxBytes:PODCAST_LIMITS.transcriptBytes,types:new Set([transcript.type,'text/plain','application/octet-stream'])});
     const segments=parsePublisherTranscript(textBody(resource),transcript.type);
-    const context=await episodeContext(episode,signal);
+    const context=await getContext();
     const medium=episode.media[0];
     const document={schema_version:1,title:episode.title,source_url:episode.source_url,language:transcript.language||null,segments,
       provenance:{kind:'publisher_transcript',caption_method:'publisher_provided',caption_track:transcript.url,subtitle_check:'found',language_basis:transcript.language?(transcript.language_source==='inherited'?'publisher_metadata_inherited':'publisher_metadata'):'unknown',review_status:'unreviewed',source_platform:'podcast_rss',...(medium?{source_medium:medium.kind}:{}),...(episode.duration&&episode.duration<=PODCAST_LIMITS.duration?{media_duration:episode.duration}:{})},
@@ -447,40 +506,61 @@ export function createPodcastSources({fetchResource=fetchPublic,now=Date.now,dow
     // This explicit choice only resolves publisher metadata. Even an advertised
     // transcript is untouched, and acquiring media still needs downloadMedia's
     // separate fresh-feed validation and bounded fetch.
-    const {current,episode}=await chosen(data,signal,true);
+    const {current,episode,getContext}=await chosen(data,signal,true);
     checkSignal(signal);
     const medium=episode.media[0];
     if(!medium)throw new PublicSourceError('SOURCE_ACCESS','所选单集没有可用的公开音视频 enclosure，请刷新来源后重选');
     if(episode.duration>PODCAST_LIMITS.duration)throw new PublicSourceError('SOURCE_LIMIT','此单集时长超过6小时');
     if(medium.length>PODCAST_LIMITS.mediaBytes)throw new PublicSourceError('SOURCE_LIMIT','发布者声明的媒体超过下载大小上限（最多200 MiB）');
-    const context=await episodeContext(episode,signal);
+    const context=await getContext();
     return {status:'needs_transcription',episode:context?{...episode,transcription_context:context}:episode,feed_url:current.feed_url,feed_checked_at:current.feed_checked_at,feed_reused:current.feed_reused};
   }
-  async function downloadMedia(data,{signal,consume,onProgress}={}) {
+  async function downloadMedia(data,{signal,consume,onProgress,resume}={}) {
     const maxBytes=data?.maxBytes??PODCAST_LIMITS.mediaBytes;
     if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>PODCAST_LIMITS.mediaBytes)throw new PublicSourceError('SOURCE_LIMIT','媒体下载大小上限无效');
-    let media,context;
+    let media,getContext;
     if(data?.feedUrl) {
-      const {episode}=await chosen(data,signal);
+      const selected=await chosen(data,signal),{episode}=selected;
       if(episode.duration>PODCAST_LIMITS.duration)throw new PublicSourceError('SOURCE_LIMIT','此单集时长超过6小时');
       media=episode.media.find(item=>item.url===data.mediaUrl);
       if(!media)throw new PublicSourceError('SOURCE_IDENTITY','媒体链接不在所选单集当前的公开 enclosure 中');
       if(media.length>maxBytes)throw new PublicSourceError('SOURCE_LIMIT','发布者声明的媒体超过本次下载大小上限（最多200 MiB）');
-      context=await episodeContext(episode,signal);
+      getContext=selected.getContext;
     } else {media={url:publicUrl(data?.url).href};}
     const types=new Set(['audio/mpeg','audio/mp3','audio/mp4','audio/x-m4a','audio/aac','audio/wav','audio/wave','audio/x-wav','audio/ogg','audio/flac','audio/x-flac','audio/webm','video/mp4','video/webm','video/ogg','video/quicktime']);
-    const consumedMedia=resource=>{
+    const consumedMedia=(resource,context)=>{
       const kind=resource.type.startsWith('video/')?'video':'audio';
       if(media.kind&&media.kind!==kind)throw new PublicSourceError('SOURCE_TYPE','媒体类型与发布者 enclosure 声明不符');
-      return {body:resource.body,type:resource.type,kind,filename:kind==='video'?'podcast-video':'podcast-audio',...(resource.length!==null?{size:resource.length}:{}),...(context?{transcription_context:context}:{})};
+      return {body:resource.body,type:resource.type,kind,filename:kind==='video'?'podcast-video':'podcast-audio',
+        ...(resource.length!=null?{size:resource.length}:{}),...(resource.transfer?{transfer:resource.transfer}:{}),
+        ...(context?{transcription_context:context}:{})};
     };
+    // Start the media request immediately. Streaming consumers need the same
+    // context as buffered callers before they commit the verified recording.
+    const stop=new AbortController(),contextSignal=signal?AbortSignal.any([signal,stop.signal]):stop.signal;
+    // On cancellation let the media request finish its cleanup and report the
+    // transport error, even if the optional chapter request settles first.
+    const lookup=getContext?.(contextSignal).catch(error=>{if(!contextSignal.aborted)throw error;});
     let streamed;
-    const resource=await fetchResource(media.url,{signal,onProgress,maxBytes,timeoutMs:policy.timeoutMs,idleTimeoutMs:policy.idleTimeoutMs,types,...(consume?{consume:async value=>{streamed=consumedMedia(value);await consume(streamed);}}:{})});
-    if(streamed){const {body,...metadata}=streamed;return metadata;}
+    async function saveMedia(value){
+      const interrupt=error=>stop.abort(error);
+      value.body.once?.('error',interrupt);
+      try{
+        const context=await lookup;
+        checkSignal(contextSignal);
+        streamed=consumedMedia(value,context);
+        await consume(streamed);
+      }finally{value.body.off?.('error',interrupt);}
+    }
+    const fetchMedia=async()=>fetchResource(media.url,{signal,onProgress,maxBytes,timeoutMs:policy.timeoutMs,idleTimeoutMs:policy.idleTimeoutMs,types,
+      ...(consume?{resume,consume:saveMedia}:{})});
+    const [resource,context]=await Promise.all([fetchMedia(),lookup]).finally(()=>stop.abort());
+    checkSignal(signal);
+    if(streamed){const {body,transfer,...metadata}=streamed;return metadata;}
     const kind=resource.type.startsWith('video/')?'video':'audio';
     if(media.kind&&media.kind!==kind)throw new PublicSourceError('SOURCE_TYPE','媒体类型与发布者 enclosure 声明不符');
     if(!resource.body.length)throw new PublicSourceError('SOURCE_TRANSFER','媒体文件为空');
-    if(consume){const value=consumedMedia(resource);await consume(value);const {body,...metadata}=value;return metadata;}
+    if(consume){const value=consumedMedia(resource,context);await consume(value);const {body,transfer,...metadata}=value;return metadata;}
     return {body:resource.body,type:resource.type,kind,filename:kind==='video'?'podcast-video':'podcast-audio',...(context?{transcription_context:context}:{})};
   }
   return {get downloadPolicy(){return policy;},discover:async(data={},options={})=>{
@@ -492,7 +572,9 @@ export function createPodcastSources({fetchResource=fetchPublic,now=Date.now,dow
     // authority or an unbounded invalidation registry. Cold imports can still
     // keep two sources; sibling imports from the displayed feed share one.
     snapshots.clear();
+    // A late response from before this discovery can only warm its old cache.
+    readChapters=chapterReader(fetchResource,now);
     const ticket=beginRefresh(url);
     return bounded(()=>discover(data,options,ticket));
-  },importEpisode:(...args)=>bounded(()=>importEpisode(...args)),openEpisodeMedia:(...args)=>bounded(()=>openEpisodeMedia(...args)),downloadMedia:(...args)=>bounded(()=>downloadMedia(...args))};
+  },importEpisode:(...args)=>bounded(()=>importEpisode(...args)),openEpisodeMedia:(...args)=>bounded(()=>openEpisodeMedia(...args)),downloadMedia:(...args)=>mediaTransfer(()=>downloadMedia(...args))};
 }

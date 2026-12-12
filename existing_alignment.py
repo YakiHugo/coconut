@@ -170,7 +170,8 @@ def audio_aligner(audio, frames, cache, model_path, language, model=None, *, che
     return align
 
 
-def repair_transcribed_clocks(document, source, directory, model_path, model=None, *, check=lambda: None):
+def repair_transcribed_clocks(document, source, directory, model_path, model=None, *,
+                              check=lambda: None, audio_files=None):
     """Keep ASR text. Retry bad word clocks once against the finalized sentence."""
     from audio_pipeline import SAMPLE_RATE, _wav_frames, normalize_word_clocks, prepare_audio
     for cue in document['segments']:
@@ -183,7 +184,7 @@ def repair_transcribed_clocks(document, source, directory, model_path, model=Non
         return
     cache = directory / 'sentence-clocks-v1'
     cache.mkdir(parents=True, exist_ok=True)
-    audio = prepare_audio(source, directory)
+    audio = prepare_audio(source, directory, audio_files=audio_files)
     frames = _wav_frames(audio)
     measure = audio_aligner(audio, frames, cache, model_path, document.get('language'), model, check=check)
     check = align_document(dict(segments=pending), frames / SAMPLE_RATE, lambda cue: cue['words'],
@@ -201,7 +202,7 @@ def repair_transcribed_clocks(document, source, directory, model_path, model=Non
 
 
 def run_alignment(request):
-    from audio_pipeline import _digest, _file_digest, _wav_frames, prepare_audio, SAMPLE_RATE
+    from audio_pipeline import AudioFiles, _digest, _directory, _wav_frames, prepare_audio, SAMPLE_RATE
     from transcription import fingerprint, emit
     from transcript import save_document
     from importlib.metadata import version
@@ -212,21 +213,23 @@ def run_alignment(request):
     source, work = Path(request['input']), Path(request['work'])
     if not source.is_absolute() or not work.is_absolute():
         raise ValueError('Absolute owned paths required')
-    if _file_digest(source) != request['sha256']:
+    audio_files = AudioFiles()
+    if audio_files.digest(source) != request['sha256']:
         raise ValueError('Source media changed')
     document = request['document']
     identity = dict(audio=request['sha256'], document=document, model=fingerprint(profile['align_model']),
                     runtime=version('mlx-audio'), adapter='qwen-existing-v2')
     cache = work / ('alignment-' + _digest(identity))
-    cache.mkdir(parents=True, exist_ok=True)
-    emit(phase='prepare')
-    audio = prepare_audio(source, cache)
-    frames = _wav_frames(audio)
-    duration = frames / SAMPLE_RATE
-    align = audio_aligner(audio, frames, cache, profile['align_model'], document.get('language'))
-    result = align_document(document, duration, align, retry=lambda cue: align(cue, .20))
-    result['source_sha256'] = request['sha256']
-    result['alignment_identity'] = _digest(identity)
-    emit(phase='save')
-    save_document(result, work / 'result.json')
-    emit(phase='done')
+    with _directory(cache):
+        emit(phase='prepare')
+        audio = prepare_audio(source, cache, audio_files=audio_files)
+        frames = _wav_frames(audio)
+        duration = frames / SAMPLE_RATE
+        align = audio_aligner(audio, frames, cache, profile['align_model'], document.get('language'))
+        result = align_document(document, duration, align, retry=lambda cue: align(cue, .20))
+        result['source_sha256'] = request['sha256']
+        result['alignment_identity'] = _digest(identity)
+        emit(phase='save')
+        save_document(result, work / 'result.json')
+        audio_files.release_pcm()
+        emit(phase='done')

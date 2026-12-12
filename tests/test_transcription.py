@@ -1,8 +1,10 @@
 """Offline model-adapter contracts; authored stubs never load or fetch weights."""
 import contextlib
 import copy
+import importlib.util
 import io
 import json
+import os
 import tempfile
 import types
 import unittest
@@ -221,6 +223,42 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 QwenBackend(self.profile, self.root, hotwords=hotwords)
 
+    @unittest.skipUnless(os.name == 'posix' and importlib.util.find_spec('av'), 'PCM cache requires PyAV on POSIX')
+    def test_shared_pcm_scanned_once_per_attempt_and_released_only_on_success(self):
+        from audio_pipeline import _file_digest, _prepare_audio_local
+        with wave.open(str(self.audio), 'wb') as audio:
+            audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            audio.writeframes(b'\x01\x00' * 16000)
+        sha = _file_digest(self.audio)
+        source = self.audio.rename(self.root / (sha + '.media'))
+        cache, work = self.root / 'cache', self.root / 'work'
+        local, shared = work / 'stages/audio.wav', cache / sha / 'audio.wav'
+        profile = {**self.profile, 'segmentation': self.profile['vad_model'], 'embedding': self.profile['vad_model']}
+        request = dict(profile=profile, input=str(source), work=str(work), sha256=sha)
+        backend = self.authored_backend('你好。')
+        with patch.dict(os.environ, COCONUT_PCM_CACHE=str(cache)), \
+                patch('transcription.probe', return_value={'available': True}), \
+                patch('audio_speakers._acoustic_windows', return_value=[]) as speakers, \
+                patch('audio_pipeline._prepare_audio_local', wraps=_prepare_audio_local) as decode, \
+                patch('audio_pipeline._file_digest', wraps=_file_digest) as scan, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(backend, 'align_recognition', side_effect=RuntimeError('interrupted')):
+                with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                    run(request, qwen_backend=backend)
+            self.assertTrue(local.samefile(shared))
+            for attempt in (2, 3):
+                with patch.object(backend, 'recognize_text', side_effect=AssertionError('lost ASR checkpoint')):
+                    run(request, qwen_backend=backend)
+                scanned = [call.args[0] for call in scan.call_args_list]
+                self.assertEqual(scanned.count(source), attempt)
+                self.assertEqual(scanned.count(local), attempt)
+                self.assertFalse(local.exists())
+                self.assertEqual(shared.stat().st_nlink, 1)
+                self.assertEqual(_file_digest(source), sha)
+                self.assertTrue((work / 'result.json').exists())
+            decode.assert_called_once()
+            speakers.assert_called_once()
+
     def test_reviewed_aliases_correct_word_text_across_units_and_preserve_raw_history(self):
         source = {'segments': [dict(id='one', start=0, end=2, text='刘源你好', speaker='张元', words=[
             dict(word='刘', start=0, end=.2), dict(word='源你好', start=.2, end=2)])]}
@@ -362,7 +400,7 @@ class AdapterTests(unittest.TestCase):
     def test_pipeline_writes_canonical_document_with_original_script_and_no_display_conversion(self):
         backend = self.authored_backend('我們寫代碼。')
         from audio_pipeline import _file_digest
-        with patch('transcription.probe', return_value={'available': True}), patch('transcription.QwenBackend', return_value=backend), patch('audio_pipeline.prepare_audio', side_effect=lambda source, directory: source), contextlib.redirect_stdout(io.StringIO()):
+        with patch('transcription.probe', return_value={'available': True}), patch('transcription.QwenBackend', return_value=backend), contextlib.redirect_stdout(io.StringIO()):
             run(dict(profile=self.profile, input=str(self.audio), work=str(self.root / 'work'), sha256=_file_digest(self.audio), title='Authored'))
         document = json.loads((self.root / 'work' / 'result.json').read_text())
         self.assertEqual(document['segments'][0]['text'], '我們寫代碼。')

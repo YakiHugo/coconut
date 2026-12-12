@@ -46,6 +46,7 @@ test('download persists bounded live byte progress and always saves final counte
  }});
  const job=await f.create('download');
  assert.deepEqual(JSON.parse((await f.jobs.get(job.id)).phase),{phase:'resolve'});
+ await until(()=>onProgress,Boolean);
  onProgress({receivedBytes:0,totalBytes:100,url:'must not persist'});
  assert.deepEqual(JSON.parse((await f.jobs.get(job.id)).phase),{phase:'download',receivedBytes:0,totalBytes:100});
  for(let receivedBytes=1;receivedBytes<50;receivedBytes++)onProgress({receivedBytes,totalBytes:100});
@@ -585,4 +586,102 @@ test('only verified author-caption absence starts a configured local ASR and sav
  assert.equal((await f.jobs.get(captions.id)).state,'absent');
  assert.equal(f.library.get(doc.key).document.segments[0].text,'Verified local transcript.');
  assert.equal(f.calls,1);assert.equal(runs,1);
+});
+
+test('history does not use live slots and acquisition never publishes a rejected half-pair',async t=>{
+ const f=await fixture(t);
+ await f.jobs.shutdown();
+ const {DatabaseSync}=await import('node:sqlite');
+ const db=new DatabaseSync(path.join(f.directory,'jobs','source-jobs.sqlite'));
+ const captionId=randomUUID(),owner=f.media.owner(doc.key);
+ try{
+  const insert=db.prepare("INSERT INTO jobs(id,document_key,binding,source,kind,state,request,created,updated) VALUES(?,?,?,?,?,?,'{}',1,1)");
+  db.exec('BEGIN');
+  for(let i=0;i<256;i++)insert.run(randomUUID(),'history-'+i,'old-'+i,'archived','download','ready');
+  insert.run(captionId,doc.key,owner.binding,owner.source,'captions','failed');
+  db.exec('COMMIT');
+ }finally{db.close();}
+ await f.restart();
+ await assert.rejects(f.acquire({after_transcription_review:'codex'}),/精校选择不同/);
+ assert.deepEqual((await f.jobs.list(doc.key)).map(j=>j.id),[captionId]);
+ assert.equal(f.calls,0);
+ const [download,caption]=await f.acquire();
+ assert.equal(caption.id,captionId);
+ await until(()=>f.jobs.get(download.id),j=>j.state==='ready');
+ await f.restart();
+ assert.equal((await f.acquire())[0].id,download.id);
+ assert.equal(f.calls,1);
+});
+test('two enclosure hosts can transfer together, a busy host cannot block the other slot',async t=>{
+ const entered=new Map();
+ const f=await fixture(t,{download:async({url},{signal})=>{
+  await new Promise((resolve,reject)=>{
+   entered.set(url,resolve);
+   signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+  });
+  return {body:Buffer.from(url),type:'audio/mpeg'};
+ }});
+ const inputs=[doc,...['example.test','second.test','third.test'].map((host,i)=>({
+  ...doc,key:'concurrent-'+i,podcast_source:{...doc.podcast_source,media_url:'https://'+host+'/'+i+'.mp3'}
+ }))];
+ const jobs=[];
+ for(const document of inputs){if(document!==doc)commit(f.library,document);jobs.push(await createFor(f,document,'download'));}
+ const url=i=>inputs[i].podcast_source.media_url;
+ await until(()=>entered.size,n=>n===2);
+ assert.deepEqual(new Set(entered.keys()),new Set([url(0),url(2)]));
+ assert.equal((await f.jobs.get(jobs[1].id)).state,'queued');
+ assert.equal((await f.jobs.get(jobs[3].id)).state,'queued');
+ entered.get(url(2))();
+ await until(()=>entered.has(url(3)),Boolean);
+ assert.ok(!entered.has(url(1)));
+ await f.jobs.action(jobs[0].id,'cancel');
+ await until(()=>entered.has(url(1)),Boolean);
+ for(const i of [1,3])entered.get(url(i))();
+ await until(()=>f.jobs.activity().active,n=>n===0);
+ for(const i of [1,2,3])assert.equal((await f.jobs.get(jobs[i].id)).state,'ready');
+});
+test('a new transcription verifies at admission and on both sides of inference',async t=>{
+ const f=await fixture(t);
+ await saveFor(f,doc);
+ const snapshots=[],read=f.media.read,input=f.media.localInput;
+ t.mock.method(f.media,'read',(...args)=>{snapshots.push(args[2]?.verify===false?'metadata':'admission');return read(...args);});
+ t.mock.method(f.media,'localInput',(...args)=>{snapshots.push('worker');return input(...args);});
+ const job=await f.create('transcribe');
+ await until(()=>f.jobs.get(job.id),j=>j.state==='ready');
+ assert.deepEqual(snapshots,['metadata','admission','worker','worker']);
+});
+test('a capacity failure is actionable and distinct from a network error',async t=>{
+ const f=await fixture(t,{download:async()=>({body:Buffer.from('1234'),size:4,type:'audio/mpeg'})});
+ const small=await createSourceMediaStore({directory:path.join(f.directory,'small'),libraryStore:f.library,budget:3});
+ t.after(()=>small.shutdown());
+ t.mock.method(f.media,'save',small.save);
+ const job=await f.create('download');
+ const failed=await until(()=>f.jobs.get(job.id),j=>j.state==='failed');
+ assert.match(failed.error,/COCONUT_SOURCE_MEDIA_BUDGET_MIB/);
+ assert.doesNotMatch(failed.error,/网络/);
+});
+
+test('one remaining live slot cannot start half of a two-task acquisition',async t=>{
+ const f=await fixture(t,{download:async(_,{signal})=>delay(30000,null,{signal})});
+ const ids=Array.from({length:255},()=>randomUUID());
+ const {binding,source}=f.media.owner(doc.key);
+ await f.jobs.shutdown();
+ const {DatabaseSync}=await import('node:sqlite');
+ const db=new DatabaseSync(path.join(f.directory,'jobs','source-jobs.sqlite'));
+ try{
+  db.exec('BEGIN');
+  const insert=db.prepare("INSERT INTO jobs(id,document_key,binding,source,kind,state,request,created,updated) VALUES(?,?,?,?,'download','interrupted','{}',1,1)");
+  for(const id of ids)insert.run(id,doc.key,binding,source);
+  db.exec('COMMIT');
+ }finally{db.close();}
+ await f.restart();
+ for(const id of ids)await f.jobs.action(id,'retry');
+ assert.equal(f.jobs.activity().active,255);
+ const next={...doc,key:'last-slot'};commit(f.library,next);
+ const data={key:next.key,source:f.media.owner(next.key).source};
+ await assert.rejects(f.acquire(data),/来源任务队列已满/);
+ assert.deepEqual(await f.jobs.list(next.key),[]);
+ assert.equal(f.jobs.activity().active,255);
+ await f.jobs.action(ids.at(-1),'cancel');
+ assert.deepEqual((await f.acquire(data)).map(j=>j.kind),['download','captions']);
 });

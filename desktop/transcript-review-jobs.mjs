@@ -5,9 +5,16 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {createTranscriptReviewer} from './transcript-review.mjs';
 const require=createRequire(import.meta.url),R=require('../shared/transcript-review.js'),Core=require('../reader/core.js');
+const {sourceMediaIdentity}=require('../shared/source-media.js');
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 const uuid=id=>typeof id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id);
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// Bind the source and actual review inputs, excluding personal notes and
+// reading progress. A matching transcript alone does not identify its media.
+export function readingInputDigest(document){
+ const context=Core.transcriptionContext(document.transcription_context);
+ return hash([sourceMediaIdentity(document),R.signature(document),context,Boolean(context?.chapters?.length||document.reading_chapters?.length)]);
+}
 export async function createTranscriptReviewJobs({directory,libraryStore,reviewer=createTranscriptReviewer(),defaultProvider='codex'}={}){
  if(!path.isAbsolute(directory||'')||!libraryStore)throw fail('校对需要已保存的项目',503);
  if(!R.REVIEW_PROVIDERS.includes(defaultProvider))throw fail('默认校对提供商无效');
@@ -15,6 +22,10 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
  const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(path.join(directory,'review.sqlite'));
  try{db.exec("PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, document_key TEXT NOT NULL, binding TEXT NOT NULL, digest TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, phase TEXT NOT NULL, error TEXT, created INTEGER NOT NULL); CREATE UNIQUE INDEX IF NOT EXISTS active_review ON jobs(binding) WHERE state IN ('queued','running'); UPDATE jobs SET state='interrupted',phase='interrupted' WHERE state='running';");}catch(error){db.close();throw error;}
  let closing=false,running=null,controller=null,runningId=null,shutdownPromise;
+ db.exec(`CREATE INDEX IF NOT EXISTS review_history ON jobs(binding,created DESC);
+  CREATE INDEX IF NOT EXISTS queued_review ON jobs(created) WHERE state='queued'`);
+ const listeners=new Set();
+ const emit=(key,type,details={})=>{for(const listener of listeners)listener({key,type,...details});};
  const binding=record=>hash({epoch:record.token.epoch,lifetime:record.identity.lifetime,key:record.key});
  const record=key=>{const r=libraryStore.get(key);if(!r||r.deleted)throw fail('校对项目已不存在',409);return r;};
  const row=id=>{if(!uuid(id))throw fail('校对任务标识无效');const r=db.prepare('SELECT * FROM jobs WHERE id=?').get(id);if(!r)throw fail('校对任务不存在',404);return r;};
@@ -29,9 +40,19 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
    throw fail('原稿或节目资料已变化，精校稿未接入',409);
   if(JSON.stringify(current.document.reading_review)===JSON.stringify(result))return;
   Core.validate(document);
-  libraryStore.commit({protocolVersion:1,epoch:current.token.epoch,key:current.key,receiptKey:value.id+'-'+hash(result).slice(0,16),action:'put',expected:current.token,document});
+  const receipt=libraryStore.commit({protocolVersion:1,epoch:current.token.epoch,key:current.key,receiptKey:value.id+'-'+hash(result).slice(0,16),action:'put',expected:current.token,document});
+  emit(current.key,'document',{revision:receipt.token.revision});
  }
- const update=(id,state,phase=state,error=null)=>db.prepare('UPDATE jobs SET state=?,phase=?,error=? WHERE id=?').run(state,phase,error,id);
+ function update(id,state,phase=state,error=null){
+  const {document_key}=db.prepare('UPDATE jobs SET state=?,phase=?,error=? WHERE id=? RETURNING document_key').get(state,phase,error,id);
+  emit(document_key,'review-job',{jobId:id,state,phase});
+ }
+ function checkAutomaticInput(value,request){
+  if(!request.sourceDigest)return;
+  const current=record(value.document_key).document;
+  if(current.source_workflow_job!==value.id||readingInputDigest(current)!==request.sourceDigest)
+   throw fail('原稿或节目资料已变化，请重新确认精校',409);
+ }
  async function perform(value){
   // The queue dispatches in a microtask. Cancellation can happen before this
   // callback starts, when there is no controller to abort yet.
@@ -39,20 +60,39 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
   controller=new AbortController();runningId=value.id;update(value.id,'running','review');
   try{
    owned(value);const request=JSON.parse(value.request);
+   checkAutomaticInput(value,request);
    const options={directory:work(value.id),provider:request.provider,model:request.model,jobId:value.id,signal:controller.signal,onProgress:p=>{
     if(!closing&&!controller.signal.aborted)update(value.id,'running',p.phase==='review'?`review:${p.chunk}/${p.chunks}`:p.phase);}};
    const output=request.kind==='reading'?await reviewer.reviewReading(request.document,options):await reviewer.review(request.document,options);
    if(closing||controller.signal.aborted)return;
    owned(value);await writeFile(path.join(work(value.id),'result.tmp'),JSON.stringify(output),{mode:0o600});await rename(path.join(work(value.id),'result.tmp'),path.join(work(value.id),'result.json'));
    if(!closing&&!controller.signal.aborted){
-    if(request.kind==='reading'){publishReading(value,output.reading_review);update(value.id,'applied');}
+    if(request.kind==='reading'){checkAutomaticInput(value,request);publishReading(value,output.reading_review);update(value.id,'applied');}
     else update(value.id,'ready');
    }
   }catch(error){if(!closing&&!controller.signal.aborted)update(value.id,'failed','failed',String(error.message||'校对失败').slice(0,300));}
   finally{controller=null;runningId=null;}
  }
  function pump(){if(closing||running)return;const next=db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY created LIMIT 1").get();if(!next)return;running=Promise.resolve().then(()=>perform(next)).finally(()=>{running=null;pump();});}
- function create(data){
+ function ensureCapacity(){
+  if(db.prepare("SELECT count(*) AS n FROM jobs WHERE state IN ('queued','running')").get().n>=256)throw fail('精校队列已满，请等待任务完成后重试',409);
+ }
+ function createFromSource({id,key,provider,digest}){
+  const current=record(key);
+  if(!uuid(id)||!R.REVIEW_PROVIDERS.includes(provider))throw fail('精校授权无效');
+  // The source and review queues have separate ledgers. A crash after enqueue
+  // must return the original receipt even when the job was since cancelled.
+  const previous=db.prepare('SELECT * FROM jobs WHERE id=?').get(id);
+  if(previous){
+   const request=JSON.parse(owned(previous).request);
+   if(previous.document_key!==key||request.provider!==provider||request.sourceDigest!==digest)throw fail('精校请求与原任务不一致',409);
+   return describe(previous);
+  }
+  if(current.document.source_workflow_job!==id||current.document.reading_review||readingInputDigest(current.document)!==digest)
+   throw fail('原稿或节目资料已变化，请重新确认精校',409);
+  return admit({protocolVersion:1,operation_id:id,key,consent:true,provider,kind:'reading',source_signature:R.signature(current.document)},digest);
+ }
+ function admit(data,sourceDigest){
   if(closing)throw fail('校对服务正在停止',503);
   if(data?.protocolVersion!==1||data.consent!==true||!uuid(data.operation_id)||typeof data.key!=='string')throw fail('请确认使用所选 CLI 校对文字稿');
   if(data.kind!==undefined&&data.kind!=='reading')throw fail('校对任务类型无效');
@@ -66,11 +106,20 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
    document.reading_has_chapters=Boolean(context?.chapters?.length||current.document.reading_chapters?.length);
   }
   if(data.kind==='reading')R.readingPlan(document);else R.plan(document);
-  const request={document,provider,model,...(data.kind?{kind:data.kind}:{})},owner=binding(current),digest=hash({request,owner}),previous=db.prepare('SELECT * FROM jobs WHERE id=?').get(data.operation_id);
-  if(previous){if(previous.digest!==digest)throw fail('此操作标识已用于另一份校对请求',409);return describe(owned(previous));}
+  const request={document,provider,model,...(data.kind?{kind:data.kind}:{}),...(sourceDigest?{sourceDigest}:{})},owner=binding(current),digest=hash({request,owner}),previous=db.prepare('SELECT * FROM jobs WHERE id=?').get(data.operation_id);
+  if(previous){
+   // Older clients may still submit the same authorized request after a
+   // server handoff. Verify the complete snapshot and return its receipt.
+   const prior=JSON.parse(previous.request);
+   const sameHandoff=!sourceDigest&&prior.sourceDigest&&prior.sourceDigest===readingInputDigest(current.document)&&
+    previous.digest===hash({request:{...request,sourceDigest:prior.sourceDigest},owner});
+   if(previous.digest!==digest&&!sameHandoff)throw fail('此操作标识已用于另一份校对请求',409);
+   return describe(owned(previous));
+  }
   if(db.prepare("SELECT id FROM jobs WHERE binding=? AND state IN ('queued','running')").get(owner))throw fail('这份稿件已有进行中的校对任务',409);
-  if(db.prepare('SELECT count(*) AS n FROM jobs').get().n>=256)throw fail('校对任务记录已满，请先备份并清理',409);
+  ensureCapacity();
   db.prepare('INSERT INTO jobs(id,document_key,binding,digest,request,state,phase,created) VALUES(?,?,?,?,?,?,?,?)').run(data.operation_id,data.key,owner,digest,JSON.stringify(request),'queued','queued',Date.now());
+  emit(data.key,'review-job',{jobId:data.operation_id,state:'queued',phase:'queued'});
   pump();return describe(row(data.operation_id));
  }
  async function result(id){const value=owned(row(id));if(!['ready','applied'].includes(value.state))throw fail('校对尚未完成',409);return {...describe(value),...JSON.parse(await readFile(path.join(work(id),'result.json'),'utf8'))};}
@@ -82,7 +131,9 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
    const request=JSON.parse(value.request),current=record(value.document_key).document;
    const ready=request.kind==='reading'&&['ready','applied'].includes(value.state)?await result(id):null;
    if(!['failed','interrupted','cancelled'].includes(value.state)&&!ready?.reading_review?.fallback_batches)throw fail('此校对任务无需重试',409);
+   checkAutomaticInput(value,request);
    if(R.signature(current)!==R.signature(request.document))throw fail('原稿已变化，请为新稿创建校对任务',409);
+   ensureCapacity();
    if(db.prepare("SELECT id FROM jobs WHERE binding=? AND state IN ('queued','running')").get(value.binding))throw fail('已有校对任务正在进行',409);update(id,'queued');pump();
   }else if(action==='apply'){
    if(!['ready','applied'].includes(value.state))throw fail('校对结果尚未完成',409);
@@ -99,5 +150,7 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
  }
  function list(key){const owner=binding(record(key));return db.prepare('SELECT * FROM jobs WHERE binding=? ORDER BY created DESC LIMIT 20').all(owner).map(describe);}
  function shutdown(){return shutdownPromise??=(async()=>{closing=true;if(controller){update(runningId,'interrupted');controller.abort();}await running;db.close();})();}
- pump();return {create,list,get:id=>describe(owned(row(id))),result,action,shutdown,capabilities:()=>({protocolVersion:1,providers:R.REVIEW_PROVIDERS,defaultProvider,persistent:true,reading:true,automatic:true,audio_upload:false}),providerStatus:reviewer.status};
+ pump();return {create:data=>admit(data),createFromSource,list,get:id=>describe(owned(row(id))),result,action,shutdown,
+  subscribe(listener){listeners.add(listener);return ()=>listeners.delete(listener);},
+  capabilities:()=>({protocolVersion:1,providers:R.REVIEW_PROVIDERS,defaultProvider,persistent:true,reading:true,automatic:true,audio_upload:false}),providerStatus:reviewer.status};
 }

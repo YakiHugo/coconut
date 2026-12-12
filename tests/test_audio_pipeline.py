@@ -12,7 +12,7 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
-from audio_pipeline import (CallableBackend, JsonCommandBackend, SAMPLE_RATE, owned_segments, stitch_segments,
+from audio_pipeline import (AudioFiles, CallableBackend, JsonCommandBackend, SAMPLE_RATE, owned_segments, stitch_segments,
                             plan_chunks, prepare_audio, run_audio_pipeline, validate_result)
 from audio_speakers import SpeakerRegistry, label_segments
 from transcript import make_document
@@ -29,33 +29,171 @@ def evidence(vector, duration=3):
     return {'embedding': vector, 'duration': duration}
 
 
+class AudioFileTests(unittest.TestCase):
+    def test_reuse_is_per_job_and_never_trusts_name_or_size(self):
+        from audio_pipeline import _file_digest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            digest = hashlib.sha256(b'original').hexdigest()
+            source = root / (digest + '.media')
+            source.write_bytes(b'original')
+            files = AudioFiles()
+            with patch('audio_pipeline._file_digest', wraps=_file_digest) as scan:
+                self.assertEqual(files.digest(source), digest)
+                self.assertEqual(files.digest(source), digest)
+                self.assertEqual(scan.call_count, 1)
+                self.assertEqual(AudioFiles().digest(source), digest)
+                self.assertEqual(scan.call_count, 2)
+                original = source.stat()
+                replacement = root / 'other'
+                replacement.write_bytes(b'modified')
+                os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+                replacement.replace(source)
+                with self.assertRaisesRegex(ValueError, 'Audio changed'):
+                    files.digest(source)
+                self.assertEqual(scan.call_count, 3)
+
+    def test_change_during_hash_is_not_cached(self):
+        from audio_pipeline import _file_digest
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'input'
+            source.write_bytes(b'first')
+            files = AudioFiles()
+            def replace_after_read(path, **kwargs):
+                result = _file_digest(path, **kwargs)
+                path.write_bytes(b'second')
+                return result
+            with patch('audio_pipeline._file_digest', side_effect=replace_after_read):
+                with self.assertRaisesRegex(ValueError, 'Audio changed'):
+                    files.digest(source)
+            self.assertEqual(files.digest(source), hashlib.sha256(b'second').hexdigest())
+
+
 @unittest.skipUnless(os.name == 'posix' and importlib.util.find_spec('av'), 'PCM reuse requires PyAV on POSIX')
 class PcmCacheTests(unittest.TestCase):
+    def owned_media(self, root):
+        path = root / 'source.wav'
+        with wave.open(str(path), 'wb') as stream:
+            stream.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            stream.writeframes(b'\x01\x00' * 8000)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return path.rename(root / (digest + '.media'))
+
     def test_owned_media_shares_normalization_between_workers(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            input_path = directory / 'original.wav'
-            with wave.open(str(input_path), 'wb') as stream:
-                stream.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
-                stream.writeframes(b'\x01\x00' * 8000)
-            digest = hashlib.sha256(input_path.read_bytes()).hexdigest()
-            source = input_path.rename(directory / (digest + '.media'))
+            source = self.owned_media(directory)
+            digest = source.stem
             first, second, cache = (directory / name for name in ('asr', 'reading', 'cache'))
             first.mkdir()
             second.mkdir()
             with patch.dict(os.environ, COCONUT_PCM_CACHE=str(cache)):
-                asr_audio = prepare_audio(source, first)
+                asr, reading = AudioFiles(), AudioFiles()
+                asr_audio = prepare_audio(source, first, audio_files=asr)
                 with patch('audio_pipeline._prepare_audio_local', side_effect=AssertionError('second decode')):
-                    reading_audio = prepare_audio(source, second)
+                    reading_audio = prepare_audio(source, second, audio_files=reading)
                     with self.assertRaisesRegex(RuntimeError, 'frame limit'):
                         prepare_audio(source, second, max_frames=1000)
                 self.assertTrue(asr_audio.samefile(reading_audio))
-                (cache / digest / 'audio.wav').unlink()
+                from audio_pipeline import _file_digest
+                def evict_while_reading(path, **kwargs):
+                    value = _file_digest(path, **kwargs)
+                    (cache / digest / 'audio.wav').unlink(missing_ok=True)
+                    return value
+                with patch('audio_pipeline._file_digest', side_effect=evict_while_reading):
+                    self.assertEqual(asr.digest(asr_audio), _file_digest(reading_audio))
+                asr.release_pcm()
+                self.assertFalse(asr_audio.exists())
                 with wave.open(str(reading_audio), 'rb') as stream:
                     self.assertEqual((stream.getframerate(), stream.getnframes()), (SAMPLE_RATE, SAMPLE_RATE))
+                other = second / 'other.wav'
+                other.write_bytes(b'another worker')
+                other.replace(reading_audio)
+                reading.release_pcm()
+                self.assertEqual(reading_audio.read_bytes(), b'another worker')
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
                 source.write_bytes(b'changed')
                 with self.assertRaisesRegex(ValueError, 'identity changed'):
                     prepare_audio(source, second)
+
+    def test_original_pcm_is_never_released_and_changed_media_cannot_enter_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            audio = root / 'audio.wav'
+            wav(audio, 1)
+            source = audio.rename(root / (hashlib.sha256(audio.read_bytes()).hexdigest() + '.media'))
+            files = AudioFiles()
+            with patch.dict(os.environ, COCONUT_PCM_CACHE=str(root / 'cache')):
+                self.assertEqual(prepare_audio(source, root, audio_files=files), source)
+                files.release_pcm()
+                self.assertTrue(source.is_file())
+                with source.open('r+b') as f:
+                    f.write(b'xxxx')
+                with self.assertRaisesRegex(ValueError, 'Audio changed'):
+                    prepare_audio(source, root, audio_files=files)
+
+    def test_existing_alignment_and_generic_pipeline_each_release_their_link(self):
+        from audio_pipeline import _file_digest
+        from existing_alignment import run_alignment
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = self.owned_media(root)
+            digest = source.stem
+            shared = root / 'cache' / digest / 'audio.wav'
+            request = dict(input=str(source), sha256=digest, work=str(root / 'align'),
+                           document={'segments': [dict(id='one', start=0, end=1, text='word')]},
+                           profile={'align_model': '/fixture'})
+            backend = CallableBackend({'backend': 'fixture'}, lambda _: {
+                'segments': [dict(start=0, end=1, text='word')]})
+            with patch.dict(os.environ, COCONUT_PCM_CACHE=str(root / 'cache')), \
+                    patch('existing_alignment.probe_alignment', return_value={'available': True}), \
+                    patch('existing_alignment.audio_aligner', return_value=lambda *_: []), \
+                    patch('transcription.fingerprint', return_value='fixture'), \
+                    patch('transcription.emit'), patch('importlib.metadata.version', return_value='test'), \
+                    patch('audio_pipeline._file_digest', wraps=_file_digest) as scan:
+                run_alignment(request)
+                self.assertEqual(shared.stat().st_nlink, 1)
+                self.assertEqual(scan.call_count, 1)
+                with patch('audio_pipeline._prepare_audio_local', side_effect=AssertionError('second decode')):
+                    run_audio_pipeline(source, backend, work_dir=root / 'asr')
+                self.assertEqual(shared.stat().st_nlink, 1)
+                self.assertEqual(scan.call_count, 2)
+
+    def test_manual_reading_and_speakers_release_pcm_after_successful_retry(self):
+        from transcript_boundaries import build_acoustic_evidence
+        from transcript_readability import enhance_document
+        from audio_pipeline import _prepare_audio_local
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source = self.owned_media(root)
+            model = root / 'fixture.onnx'
+            model.write_bytes(b'fixture')
+            shared = root / 'cache' / source.stem / 'audio.wav'
+            doc = {'segments': [dict(id='one', start=0, end=.9, text='word')]}
+            with patch.dict(os.environ, COCONUT_PCM_CACHE=str(root / 'cache'), COCONUT_VAD_MODEL=str(model)), \
+                    patch('audio_pipeline._prepare_audio_local', wraps=_prepare_audio_local) as decode, \
+                    patch('audio_vad._probabilities', return_value=iter(())), \
+                    patch.dict(sys.modules, {'sherpa_onnx': object()}), \
+                    patch('audio_speakers._acoustic_windows', side_effect=[RuntimeError('interrupted'), []]):
+                reading = root / 'reading'
+                with patch('audio_vad.energy_windows', side_effect=RuntimeError('interrupted')):
+                    with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                        build_acoustic_evidence(doc, source, reading)
+                self.assertEqual(shared.stat().st_nlink, 2)
+                first = build_acoustic_evidence(doc, source, reading)
+                self.assertEqual(Path(first['normalized_audio']), shared)
+                self.assertEqual(shared.stat().st_nlink, 1)
+                with patch('audio_vad.energy_windows', side_effect=AssertionError('lost evidence')):
+                    self.assertEqual(build_acoustic_evidence(doc, source, reading), first)
+                self.assertEqual(shared.stat().st_nlink, 1)
+                options = dict(segmentation=str(model), embedding=str(model), work_dir=root / 'speakers')
+                with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                    enhance_document(doc, source, **options)
+                self.assertEqual(shared.stat().st_nlink, 2)
+                enhance_document(doc, source, **options)
+                self.assertEqual(shared.stat().st_nlink, 1)
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), source.stem)
+                decode.assert_called_once()
 
 
 class RegistryTests(unittest.TestCase):

@@ -2,6 +2,7 @@
 import path from 'node:path';
 import {readFile} from 'node:fs/promises';
 import {startBridge} from './server.mjs';
+import {sourceMediaBudget} from './source-media.mjs';
 import {transcriptionConfig} from './transcription-config.mjs';
 import {sourceTaskRuntime} from './source-task-runtime.mjs';
 import {createPodcastSources} from './podcast-sources.mjs';
@@ -48,6 +49,6 @@ export async function startDesktopService({userDataDirectory,env=process.env,sou
  catch{settings={readingPython:null,punctuationModel:null,segmentationModel:null,embeddingModel:null};runtime=sourceTaskRuntime({transcriber:unavailableTranscriber()});}
  // Never accept a public listener/owner profile from a shell environment. The
  // desktop retains its existing library and stable browser origin.
- return startBridge({...options,...settings,...runtime,host:'127.0.0.1',startupMode:'desktop',
+ return startBridge({...options,...settings,...runtime,host:'127.0.0.1',startupMode:'desktop',sourceMediaBudget:sourceMediaBudget(env),
   reviewProvider:'',reviewModel:''});
 }

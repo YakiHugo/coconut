@@ -1,7 +1,9 @@
 """Native MOSS service contracts with real PCM blocks and an authored model."""
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,6 +139,51 @@ class MossRecipeTests(unittest.TestCase):
         self.assertEqual([s['text'] for s in result['segments']], ['第一块', '第二块'])
         self.assertEqual(len(retry.calls), 1)
         self.assertEqual(len(list((self.work / 'attempts').glob('00001-*.json'))), 1)
+
+    @unittest.skipUnless(os.name == 'posix' and importlib.util.find_spec('av'), 'PCM cache requires PyAV on POSIX')
+    def test_interrupted_previous_pipeline_retries_without_mixing_plans_or_pinning_pcm(self):
+        with wave.open(str(self.source), 'wb') as audio:
+            audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            audio.writeframes(b'\x01\x00' * 16000)
+        sha = moss_asr._file_digest(self.source)
+        self.source = self.source.rename(self.root / (sha + '.media'))
+        shared = self.root / 'cache' / sha / 'audio.wav'
+        old = {**moss_asr._runtime_identity(self.model), 'audio_pipeline_sha256': 'a' * 64}
+        with patch.dict(os.environ, COCONUT_PCM_CACHE=str(self.root / 'cache')):
+            with patch('moss_asr._runtime_identity', return_value=old):
+                with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                    self.run_recipe(AuthoredModel([generated('旧一'), RuntimeError('interrupted')]))
+            original = (self.work / 'native-00000.json').read_bytes()
+            self.assertTrue(shared.samefile(self.work / 'audio.wav'))
+            with patch('audio_pipeline._prepare_audio_local', side_effect=AssertionError('second decode')):
+                result = self.run_recipe(AuthoredModel([generated('新一'), generated('新二')]))
+                self.assertEqual([s['text'] for s in result['segments']], ['新一', '新二'])
+                self.assertEqual(shared.stat().st_nlink, 1)
+                resumed = self.run_recipe(AuthoredModel([]))
+                self.assertTrue(all(c['reused'] for c in resumed['pipeline']['chunk_summaries']))
+            self.assertEqual((self.work / 'native-00000.json').read_bytes(), original)
+            self.assertEqual(moss_asr._file_digest(self.source), sha)
+            self.assertEqual(shared.stat().st_nlink, 1)
+
+    def test_code_upgrade_cannot_bypass_manifest_or_source_options(self):
+        previous = {**moss_asr._runtime_identity(self.model), 'adapter_sha256': 'd' * 64}
+        with patch('moss_asr._runtime_identity', return_value=previous):
+            self.run_recipe(AuthoredModel([generated(), generated()]))
+        marker = self.work / 'manifest.json'
+        original = marker.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'different input/options'):
+            self.run_recipe(AuthoredModel([]), title='changed')
+        self.run_recipe(AuthoredModel([generated(), generated()]))
+        self.assertEqual(marker.read_bytes(), original)
+        version_marker, = self.work.glob('versions/*/manifest.json')
+        version_marker.write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'manifest identity differs'):
+            self.run_recipe(AuthoredModel([]))
+        damaged = json.loads(original)
+        damaged['runtime']['adapter_sha256'] = 'invalid'
+        marker.write_text(json.dumps(damaged))
+        with self.assertRaisesRegex(ValueError, 'different input/options'):
+            self.run_recipe(AuthoredModel([]))
 
     def test_exhausted_output_is_saved_but_not_a_complete_transcript(self):
         with self.assertRaisesRegex(ValueError, 'generation limit'):
