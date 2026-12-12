@@ -7,7 +7,7 @@ import os
 import wave
 from pathlib import Path
 
-from audio_pipeline import SAMPLE_RATE, _file_digest, _pcm_lock, _wav_frames
+from audio_pipeline import AudioFiles, SAMPLE_RATE, _file_digest, _pcm_lock, _wav_frames
 from transcript import save_document
 
 VAD_VERSION = 'silero-v6-stream-v1'
@@ -73,11 +73,12 @@ def _speech_ranges(probabilities, frames):
     return speech
 
 
-def speech_evidence(audio, source, directory, *, model=None, check=lambda: None):
+def speech_evidence(audio, source, directory, *, model=None, check=lambda: None, audio_files=None):
     """Share VAD between transcription and reading for a verified local asset."""
     model = silero_model(model)
     frames = _wav_frames(audio)
-    identity = {'version': VAD_VERSION, 'frames': frames, 'pcm_sha256': _file_digest(audio),
+    identity = {'version': VAD_VERSION, 'frames': frames,
+                'pcm_sha256': (audio_files or AudioFiles()).digest(audio),
                 'model_sha256': _file_digest(model)}
     directory = Path(directory)
     configured = os.environ.get('COCONUT_PCM_CACHE')

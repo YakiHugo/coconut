@@ -8,10 +8,10 @@ import {attachTranscript} from './attach-transcript';
 import {mergeAlignmentCandidate} from '@coconut/shared/source-alignment.js';
 import {restoreSourceMedia} from './source-media';
 import {ReadingReviewChoice,useReadingReviewChoice} from './reading-review-choice';
-import {queueReadingReview} from './reading-review-state';
+import {queueReadingReview,rememberReadingReview,reportReadingReviewSubmission} from './reading-review-state';
 // @ts-expect-error Shared source ownership contract also runs on the server.
 import {sourceMediaIdentity} from '@coconut/shared/source-media.js';
-type Job={id:string;documentKey:string;source:string;binding:string;kind:'download'|'transcribe'|'align'|'download_transcribe'|'captions';automatic?:boolean;documentRevision?:number;languages?:string[];tracks?:{value:string;label:string}[];assetSha256:string|null;mediaReady?:boolean;state:string;updated:number;readingReviewProvider?:string;ingestionId:string|null;phase?:string;currentProfile?:boolean;resultAvailable?:boolean;error:string|null};
+type Job={id:string;documentKey:string;source:string;binding:string;kind:'download'|'transcribe'|'align'|'download_transcribe'|'captions';automatic?:boolean;documentRevision?:number;languages?:string[];tracks?:{value:string;label:string}[];assetSha256:string|null;mediaReady?:boolean;state:string;updated:number;readingReviewProvider?:string;reviewHandoff?:{state:'pending'|'submitted'|'failed';error:string|null};ingestionId:string|null;phase?:string;currentProfile?:boolean;resultAvailable?:boolean;error:string|null};
 const videoSource=(doc:Document)=>typeof doc.source_url==='string'&&/^https:\/\/(?:www\.)?(?:bilibili\.com\/video\/|youtube\.com\/watch\?|youtu\.be\/)/.test(doc.source_url);
 const labels:Record<string,string>={queued:'等待中',running:'进行中',ready:'已完成',failed:'失败',interrupted:'已中断，等待核对',cancelled:'已取消',absent:'作者未提供字幕',language_required:'选择作者字幕',unverified:'来源未提供字幕信息'};
 function downloadProgress(phase?:string):{receivedBytes:number;totalBytes:number|null}|null{
@@ -102,16 +102,27 @@ export function SourceJobsPanel({store,currentKey,taskHost,panelHost,processingH
  },[enabled,client.generation,client.identity,currentKey,source,store]);
  useEffect(()=>{if(!saveState.dirty&&!saveState.save.unsaved)refreshCurrent.current?.();},[saveState.dirty,saveState.save.unsaved]);
  useEffect(()=>{onTasksChange({total:jobs.length,running:jobs.filter(job=>['queued','running'].includes(job.state)).length,attention:jobs.filter(job=>['failed','interrupted','language_required'].includes(job.state)||job.state==='ready'&&!job.automatic&&job.kind!=='download').length});},[jobs,onTasksChange]);
+ // A published transcript has a durable server-side review receipt. Restoring
+ // the panel after navigation must never submit the manuscript a second time.
+ const published=jobs.find(item=>item.documentKey===currentKey&&item.state==='ready'&&item.id===doc?.source_workflow_job);
+ const handoff=published?.reviewHandoff;
  useEffect(()=>{
+  if(!enabled||!currentKey||!handoff||handoff.state==='pending'||doc?.reading_review)return;
+  rememberReadingReview(currentKey,handoff.state==='submitted');
+  reportReadingReviewSubmission(currentKey,handoff.error||'');
+ },[enabled,currentKey,published?.id,handoff?.state,handoff?.error,doc?.reading_review]);
+ useEffect(()=>{
+  // Only client-attached results from the older, preview-first flow need a POST.
   const binding=doc?.local_job_binding as {id?:string}|undefined;
-  const job=jobs.find(item=>item.readingReviewProvider&&item.state==='ready'&&(item.id===doc?.source_workflow_job||item.ingestionId&&item.ingestionId===binding?.id));
+  const job=jobs.find(item=>item.readingReviewProvider&&item.state==='ready'&&!item.documentRevision&&!item.reviewHandoff&&
+   autoAccepted.current.has(item.id)&&item.ingestionId&&item.ingestionId===binding?.id);
   if(!enabled||!job||!doc?.segments.length||saving||dirty||doc.reading_review||autoQueued.current.has(job.id))return;
   autoQueued.current.add(job.id);
   void queueReadingReview(store,doc,job.readingReviewProvider!,job.id);
  },[doc,jobs,enabled,store,saving,dirty]);
  useEffect(()=>{
   if(!canTranscribe||!enabled||!currentKey||busy||saving||dirty)return;
-  const job=jobs.find(item=>item.readingReviewProvider&&item.state==='ready'&&item.resultAvailable===true&&
+  const job=jobs.find(item=>item.readingReviewProvider&&!item.documentRevision&&!item.reviewHandoff&&item.state==='ready'&&item.resultAvailable===true&&
    item.currentProfile!==false&&item.assetSha256&&media?.identity==='source-media-sha256:'+item.assetSha256);
   if(job&&!autoAccepted.current.has(job.id)){autoAccepted.current.add(job.id);void accept(job);}
  },[canTranscribe,enabled,currentKey,busy,jobs,media?.identity,store,saving,dirty]);

@@ -13,6 +13,15 @@ export async function createCleanReadingJobs({directory,libraryStore,sourceMedia
  await mkdir(directory,{recursive:true,mode:0o700});
  const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(path.join(directory,'reading.sqlite'));
  db.exec("PRAGMA busy_timeout=1000;CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,document_key TEXT NOT NULL,binding TEXT NOT NULL,digest TEXT NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,error TEXT,created INTEGER NOT NULL);CREATE UNIQUE INDEX IF NOT EXISTS live_reading ON jobs(binding) WHERE state IN ('queued','running');UPDATE jobs SET state='interrupted',phase='interrupted' WHERE state='running';");
+ // Applied jobs only need their digest, input identity and result for
+ // idempotent reads and re-application. Release the transcript snapshot.
+ db.exec(`CREATE INDEX IF NOT EXISTS reading_history ON jobs(binding,created DESC);
+  UPDATE jobs SET request=json_remove(request,'$.document')
+  WHERE state='applied' AND json_type(request,'$.document') IS NOT NULL`);
+ function checkBudget(request){
+  const live=db.prepare("SELECT count(*) AS n,coalesce(sum(length(CAST(request AS BLOB))),0) AS bytes FROM jobs WHERE state IN ('queued','running')").get();
+  if(live.n>=64||live.bytes+Buffer.byteLength(request)>64*1024*1024)throw fail('整理队列已满，请等待其他任务完成后重试',409);
+ }
  const listeners=new Set();
  const emit=(key,type)=>{for(const listener of listeners)listener({key,type});};
  let closing=false,running=null,controller=null,runningId=null,shutdownPromise;
@@ -61,8 +70,9 @@ export async function createCleanReadingJobs({directory,libraryStore,sourceMedia
   const owner=binding(current),digest=hash({request,owner}),previous=db.prepare('SELECT * FROM jobs WHERE id=?').get(data.operation_id);
   if(previous){if(previous.digest!==digest)throw fail('此操作标识已用于另一份整理请求',409);return describe(owned(previous));}
   if(db.prepare("SELECT id FROM jobs WHERE binding=? AND state IN ('queued','running')").get(owner))throw fail('这份稿件已有进行中的整理任务',409);
-  if(db.prepare('SELECT count(*) AS n,coalesce(sum(length(request)),0) AS bytes FROM jobs').get().n>=64||db.prepare('SELECT coalesce(sum(length(request)),0) AS bytes FROM jobs').get().bytes+JSON.stringify(request).length>64*1024*1024)throw fail('整理任务记录已满，请先备份任务',409);
-  db.prepare('INSERT INTO jobs(id,document_key,binding,digest,request,state,phase,created) VALUES(?,?,?,?,?,?,?,?)').run(data.operation_id,data.key,owner,digest,JSON.stringify(request),'queued','queued',Date.now());
+  const payload=JSON.stringify(request);
+  checkBudget(payload);
+  db.prepare('INSERT INTO jobs(id,document_key,binding,digest,request,state,phase,created) VALUES(?,?,?,?,?,?,?,?)').run(data.operation_id,data.key,owner,digest,payload,'queued','queued',Date.now());
   pump();return describe(row(data.operation_id));
  }
  async function createAutomatic(key){
@@ -72,7 +82,7 @@ export async function createCleanReadingJobs({directory,libraryStore,sourceMedia
   const previous=db.prepare("SELECT * FROM jobs WHERE binding=? AND json_extract(request,'$.sourceSignature')=? AND json_extract(request,'$.automatic')=1 ORDER BY created DESC,rowid DESC LIMIT 1").get(owner,sourceSignature);
   if(previous){
    if(['ready','interrupted'].includes(previous.state)&&!db.prepare("SELECT id FROM jobs WHERE binding=? AND state IN ('queued','running')").get(owner)){
-    update(previous.id,'queued');pump();
+    checkBudget(previous.request);update(previous.id,'queued');pump();
    }
    return;
   }
@@ -86,7 +96,8 @@ export async function createCleanReadingJobs({directory,libraryStore,sourceMedia
   else if(action==='retry'){
    if(!['failed','interrupted','cancelled'].includes(value.state))throw fail('此任务无需继续',409);
    const request=JSON.parse(value.request);if(D.signature(record(value.document_key).document)!==request.sourceSignature||request.plannerIdentity!==await planner.identity())throw fail('原稿或整理策略已变化，请创建新任务',409);
-   if(db.prepare("SELECT id FROM jobs WHERE binding=? AND state IN ('queued','running')").get(value.binding))throw fail('已有整理任务进行中',409);update(id,'queued');pump();
+   if(db.prepare("SELECT id FROM jobs WHERE binding=? AND state IN ('queued','running')").get(value.binding))throw fail('已有整理任务进行中',409);
+   checkBudget(value.request);update(id,'queued');pump();
   }else if(action==='apply'){
    const output=await result(id),request=JSON.parse(value.request);
    if(request.audio)await sourceMediaStore.localInput(value.document_key,request.audio.binding,request.audio.sha256);
@@ -94,15 +105,13 @@ export async function createCleanReadingJobs({directory,libraryStore,sourceMedia
    if(D.signature(current.document)!==output.sourceSignature)throw fail('原文、时间或说话人已变化，未应用旧整理结果',409);
    const p=output.reading_cleanup;D.createProjection(current.document,{decisions:p.decisions,marks:p.marks||[],breaks:p.breaks||[],policyVersion:p.policyVersion,sourceSignature:p.sourceSignature});
    // Explicit CLI output for this same text takes precedence over local rules.
-   if(request.automatic&&current.document.reading_cleanup?.sourceSignature===output.sourceSignature){
-    update(id,'applied');return describe(row(id));
-   }
-   if(JSON.stringify(current.document.reading_cleanup)!==JSON.stringify(p)){
+   const alreadyApplied=request.automatic&&current.document.reading_cleanup?.sourceSignature===output.sourceSignature;
+   if(!alreadyApplied&&JSON.stringify(current.document.reading_cleanup)!==JSON.stringify(p)){
     const document={...current.document,reading_cleanup:p};Core.validate(document);
     libraryStore.commit({protocolVersion:1,epoch:current.token.epoch,key:current.key,receiptKey:id,action:'put',expected:current.token,document});
     if(request.automatic)emit(value.document_key,'document');
    }
-   update(id,'applied');
+   db.prepare("UPDATE jobs SET state='applied',phase='applied',error=NULL,request=json_remove(request,'$.document') WHERE id=?").run(id);
   }else throw fail('整理操作无效');
   return describe(row(id));
  }

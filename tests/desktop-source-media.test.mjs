@@ -123,3 +123,72 @@ test('post-commit observer notification failure cannot erase a durable receipt',
  const record=await store.save(doc.key,hash(shared.sourceMediaIdentity(doc)),Readable.from(['saved']),{type:'audio/mpeg',name:'a.mp3',observer:{sealed(){throw Error('notification unavailable');}}});
  assert.deepEqual(await store.read(doc.key),record);assert.equal(warnings.length,1);
 });
+
+test('media budget validates MiB and reserves known lengths before reading either stream',async t=>{
+ const {sourceMediaBudget,SourceMediaCapacityError}=await import('../desktop/source-media.mjs');
+ assert.equal(sourceMediaBudget({}),2*1024**3);
+ assert.equal(sourceMediaBudget({COCONUT_SOURCE_MEDIA_BUDGET_MIB:'123'}),123*1024**2);
+ for(const invalid of ['0','-1','abc','1.5','9999999999999'])assert.throws(()=>sourceMediaBudget({COCONUT_SOURCE_MEDIA_BUDGET_MIB:invalid}),/BUDGET_MIB/);
+ const {directory,library}=await setup(t);
+ const store=await createSourceMediaStore({directory:path.join(directory,'limited'),libraryStore:library,budget:10});
+ t.after(()=>store.shutdown());
+ let release,start,pulled=0;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>start=resolve);
+ const save=(stream,expectedSize)=>store.save(doc.key,store.owner(doc.key).source,stream,{type:'audio/mpeg',name:'episode.mp3',expectedSize});
+ const first=save((async function*(){start();await gate;yield Buffer.from('12345678');})(),8);
+ const extra=async function*(){pulled++;yield Buffer.from('xyz');};
+ await started;
+ try{
+  await assert.rejects(save(extra(),3),SourceMediaCapacityError);assert.equal(pulled,0);
+  await assert.rejects(save([Buffer.from('xyz')]),SourceMediaCapacityError);
+ }
+ finally{release();}
+ const receipt=await first;
+ await assert.rejects(save(extra(),3),SourceMediaCapacityError);assert.equal(pulled,0);
+ await assert.rejects(save(extra()),SourceMediaCapacityError);assert.equal(pulled,1);
+ assert.deepEqual(await save([Buffer.from('12345678')],8),receipt);
+ await assert.rejects(save([Buffer.from('87654321')],8),SourceMediaCapacityError);
+ assert.deepEqual(await store.read(doc.key),receipt);
+ assert.equal((await save([Buffer.from('xy')],2)).size,2);
+});
+
+test('a prefix changed during the resumed stream cannot become a saved recording',async t=>{
+ const {store,directory}=await setup(t),{binding,source}=store.owner(doc.key);
+ const transfer={urlHash:hash('https://example.com/audio.mp3'),etag:'"audio"',totalBytes:8,type:'audio/mpeg',offset:0};
+ const prefix=await store.downloadPrefix(binding);
+ const options={type:transfer.type,name:'audio.mp3',expectedSize:8};
+ async function* dropped(){yield Buffer.from('1234');throw Error('interrupted');}
+ await assert.rejects(store.save(doc.key,source,dropped(),{...options,prefix,transfer}),/interrupted/);
+ await prefix.release(false);
+ const next=await store.downloadPrefix(binding);
+ assert.equal(next.resume.offset,4);
+ async function* replaced(){
+  const handle=await fs.open(path.join(directory,'source-media',binding+'.part'),'r+');
+  try{await handle.write(Buffer.from('ABCD'),0,4,0);}finally{await handle.close();}
+  yield Buffer.from('5678');
+ }
+ await assert.rejects(store.save(doc.key,source,replaced(),{...options,prefix:next,transfer:next.resume}),/断点已变化/);
+ await next.release(true);
+ assert.equal(await store.read(doc.key),null);
+});
+test('bounded partial download retention only prunes private staging files',async t=>{
+ const {directory,store}=await setup(t),{binding,source}=store.owner(doc.key);
+ const saved=await store.save(doc.key,source,[Buffer.from('saved')],{name:'a.mp3',type:'audio/mpeg'});
+ const folder=path.join(directory,'source-media');
+ for(let i=0;i<6;i++){
+  const id=hash('binding'+i);
+  for(const suffix of ['.part','.resume']){
+   const file=path.join(folder,id+suffix);
+   await fs.writeFile(file,'fixture',{mode:0o600});
+   const then=new Date(Date.now()-(i===5?25*3600:6-i)*1000);
+   await fs.utimes(file,then,then);
+  }
+ }
+ const active=await store.downloadPrefix(binding);
+ await active.release(false);
+ const files=await fs.readdir(folder);
+ for(const suffix of ['.part','.resume']){
+  assert.deepEqual(new Set(files.filter(name=>name.endsWith(suffix))),new Set([1,2,3,4].map(i=>hash('binding'+i)+suffix)));
+ }
+ assert.deepEqual(await store.read(doc.key),saved);
+});

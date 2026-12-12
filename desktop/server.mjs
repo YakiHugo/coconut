@@ -53,6 +53,7 @@ export function createBridge({readerDirectory = path.resolve(ROOT,'../reader'), 
   };
   const stopSourceEvents=sourceJobs?.subscribe?.(sendEvent);
   const stopReadingEvents=cleanReadingJobs?.subscribe?.(sendEvent);
+  const stopReviewEvents=reviewJobs?.subscribe?.(sendEvent);
 
   const server = http.createServer(async (req,res) => {
     for (const [key,value] of Object.entries({'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store',
@@ -306,7 +307,7 @@ export function createBridge({readerDirectory = path.resolve(ROOT,'../reader'), 
   server.requestTimeout = 30000; server.headersTimeout = 10000;
   let resources;
   const stopResources=()=>resources??=(async()=>{
-    stopSourceEvents?.();stopReadingEvents?.();
+    stopSourceEvents?.();stopReadingEvents?.();stopReviewEvents?.();
     await sourceJobs?.shutdown();
     await Promise.all([taskStore?.shutdown(),readabilityJobs?.shutdown(),reviewJobs?.shutdown(),cleanReadingJobs?.shutdown(),sourceMediaStore?.shutdown()]);
     libraryStore?.close();
@@ -350,7 +351,7 @@ export async function startBridge({port = 8080, host = '127.0.0.1', taskDirector
     }
   }
   if(options.libraryStore&&libraryDirectory&&!options.sourceMediaStore){
-    try{options.sourceMediaStore=await createSourceMediaStore({directory:path.join(libraryDirectory,'source-media'),libraryStore:options.libraryStore});}
+    try{options.sourceMediaStore=await createSourceMediaStore({directory:path.join(libraryDirectory,'source-media'),libraryStore:options.libraryStore,budget:options.sourceMediaBudget});}
     catch(error){
       options.sourceMediaStore=null; // Fail closed; never mislabel page blobs as saved.
       if(options.enableSourceJobs){
@@ -376,7 +377,7 @@ export async function startBridge({port = 8080, host = '127.0.0.1', taskDirector
     catch(error){await Promise.allSettled([options.sourceMediaStore?.shutdown(),options.taskStore?.shutdown(),options.readabilityJobs?.shutdown(),options.reviewJobs?.shutdown()]);options.libraryStore.close();throw error;}
   }
   if(options.enableSourceJobs){
-    try{const {createSourceJobs}=await import('./source-jobs.mjs');options.sourceJobs=await createSourceJobs({directory:path.join(libraryDirectory,'source-jobs'),libraryStore:options.libraryStore,mediaStore:options.sourceMediaStore,podcastSources:options.podcastSources,videoAudioService:options.videoAudioService,captionService:options.captionService,cleanReadingJobs:options.cleanReadingJobs,transcriber:options.transcriber,reviewer:options.transcriptReviewer,reviewProvider:options.reviewProvider??process.env.COCONUT_TRANSCRIPT_REVIEW_PROVIDER??'',reviewModel:options.reviewModel??process.env.COCONUT_TRANSCRIPT_REVIEW_MODEL??''});}
+    try{const {createSourceJobs}=await import('./source-jobs.mjs');options.sourceJobs=await createSourceJobs({directory:path.join(libraryDirectory,'source-jobs'),libraryStore:options.libraryStore,mediaStore:options.sourceMediaStore,podcastSources:options.podcastSources,videoAudioService:options.videoAudioService,captionService:options.captionService,cleanReadingJobs:options.cleanReadingJobs,reviewJobs:options.reviewJobs,transcriber:options.transcriber,reviewer:options.transcriptReviewer,reviewProvider:options.reviewProvider??process.env.COCONUT_TRANSCRIPT_REVIEW_PROVIDER??'',reviewModel:options.reviewModel??process.env.COCONUT_TRANSCRIPT_REVIEW_MODEL??''});}
     catch(error){await options.sourceJobs?.shutdown();await Promise.allSettled([options.sourceMediaStore?.shutdown(),options.taskStore?.shutdown(),options.readabilityJobs?.shutdown(),options.reviewJobs?.shutdown(),options.cleanReadingJobs?.shutdown()]);options.libraryStore?.close();throw error;}
   }
   const server = createBridge(options);

@@ -46,3 +46,30 @@ test('HTTP exposes explicit same-origin durable jobs and never starts fallback o
  const response=await send('jobs',f.input());assert.equal(response.status,202);const {job}=await response.json();await until(()=>f.jobs.get(job.id).state==='ready');
  assert.equal((await send('jobs/'+job.id+'/apply',{protocolVersion:1})).status,200);assert.equal(f.library.get('one').document.reading_cleanup.jobId,job.id);
 });
+
+test('applied plans relinquish the transcript snapshot and their queue slots without losing idempotency',async t=>{
+ const f=await fixture(t),input=f.input(),job=await f.jobs.create(input);
+ await until(()=>f.jobs.get(job.id).state==='ready');
+ await f.jobs.action(job.id,'apply');
+ await f.jobs.shutdown();
+ const {DatabaseSync}=await import('node:sqlite');
+ const db=new DatabaseSync(path.join(f.directory,'jobs','reading.sqlite'));
+ try{
+  const row=db.prepare('SELECT * FROM jobs WHERE id=?').get(job.id);
+  assert.ok(!('document' in JSON.parse(row.request)));
+  const full=JSON.stringify({...JSON.parse(row.request),document:document()});
+  db.prepare('UPDATE jobs SET request=? WHERE id=?').run(full,job.id);
+  const insert=db.prepare("INSERT INTO jobs(id,document_key,binding,digest,request,state,phase,created) VALUES(?,?,?,?,?,'applied','applied',0)");
+  for(let i=0;i<64;i++)insert.run(randomUUID(),'old','old','old',full);
+ }finally{db.close();}
+ await f.restart();
+ assert.equal((await f.jobs.create(input)).id,job.id);
+ await f.jobs.action(job.id,'apply');
+ const next=await f.jobs.create(f.input());
+ await until(()=>f.jobs.get(next.id).state==='ready');
+ assert.equal(f.calls,2);
+ await f.jobs.shutdown();
+ const migrated=new DatabaseSync(path.join(f.directory,'jobs','reading.sqlite'));
+ try{assert.equal(migrated.prepare("SELECT count(*) n FROM jobs WHERE state='applied' AND json_type(request,'$.document') IS NOT NULL").get().n,0);}
+ finally{migrated.close();}
+});

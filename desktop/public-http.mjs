@@ -1,6 +1,7 @@
 /** Bounded, anonymous public HTTP. Never use an ambient proxy, cookie jar or credentials. */
 import http from 'node:http';
 import {Readable} from 'node:stream';
+import {createHash} from 'node:crypto';
 import https from 'node:https';
 import tls from 'node:tls';
 import { lookup as dnsLookup } from 'node:dns/promises';
@@ -38,6 +39,27 @@ export function publicUrl(value, base) {
 export function mime(value) { return String(value || '').split(';')[0].trim().toLowerCase(); }
 export function isMediaType(type) {
   return /^(?:audio\/(?:mpeg|mp3|mp4|x-m4a|aac|wav|wave|x-wav|ogg|flac|x-flac|webm)|video\/(?:mp4|webm|ogg|quicktime))$/.test(mime(type));
+}
+// Only a bounded, strong, ASCII entity tag may be replayed in If-Range.
+export function isStrongETag(value) {
+  return typeof value==='string'&&value.length<=512&&/^"[\x21\x23-\x7e]*"$/.test(value);
+}
+const urlHash=url=>createHash('sha256').update(url.href).digest('hex');
+function resumeFor(value,maxBytes,types) {
+  if(!isStrongETag(value?.etag)||!Number.isSafeInteger(value.offset)||value.offset<1||
+     !Number.isSafeInteger(value.totalBytes)||value.totalBytes<=value.offset||value.totalBytes>maxBytes||
+     typeof value.urlHash!=='string'||!/^[a-f0-9]{64}$/.test(value.urlHash)||
+     typeof value.type!=='string'||value.type!==mime(value.type)||!isMediaType(value.type)||types&&!types.has(value.type))return null;
+  return {offset:value.offset,etag:value.etag,totalBytes:value.totalBytes,urlHash:value.urlHash,type:value.type};
+}
+function matchingRange(res,range) {
+  const {headers}=res;
+  const length=headers['content-length'];
+  return headers.etag===range.etag&&mime(headers['content-type'])===range.type&&
+    (headers['content-encoding']??'identity').toLowerCase()==='identity'&&
+    headers['content-range']==='bytes '+range.offset+'-'+(range.totalBytes-1)+'/'+range.totalBytes&&
+    (length===undefined||/^\d+$/.test(length)&&Number(length)===range.totalBytes-range.offset)&&
+    !['etag','content-type','content-range'].some(name=>res.headersDistinct?.[name]?.length>1);
 }
 function aborted(signal) { if (signal?.aborted) throw signal.reason || new Error('请求已取消'); }
 async function withAbort(promise, signal) {
@@ -121,8 +143,9 @@ export function createPublicFetcher({lookup = dnsLookup, request = (url,options,
     Object.assign(proxyEnv,effective);
   }
   let ownerAgent;
-  return async function fetchPublic(value,{maxBytes=8*1024*1024,timeoutMs=20000,idleTimeoutMs,signal,types,inspectMedia=false,maxMediaBytes=200*1024*1024,redirectOnly=false,consume,onProgress}={}) {
+  return async function fetchPublic(value,{maxBytes=8*1024*1024,timeoutMs=20000,idleTimeoutMs,signal,types,inspectMedia=false,maxMediaBytes=200*1024*1024,redirectOnly=false,consume,onProgress,resume}={}) {
     let url = publicUrl(value);
+    let partial=consume&&!inspectMedia&&!redirectOnly?resumeFor(resume,maxBytes,types):null;
     if(idleTimeoutMs!==undefined&&(!Number.isSafeInteger(idleTimeoutMs)||idleTimeoutMs<1||idleTimeoutMs>2147483647))throw new Error('来源空闲超时设置无效');
     const deadline = AbortSignal.timeout(timeoutMs);
     const idle=idleTimeoutMs===undefined?null:new AbortController();
@@ -138,7 +161,7 @@ export function createPublicFetcher({lookup = dnsLookup, request = (url,options,
     const viaOwner=ownerSources===true&&ownerOriginAllowed(url);
     try {
       progress();
-      for (let redirects=0;redirects<=4;redirects++) {
+      for (let redirects=0;redirects<=4;) {
         aborted(combined);
         const hostname = url.hostname.replace(/^\[|\]$/g,'');
         if (viaProxy && !proxyOriginAllowed(url)) throw new PublicSourceError('SOURCE_REDIRECT','小宇宙代理重定向超出允许的来源范围');
@@ -146,12 +169,16 @@ export function createPublicFetcher({lookup = dnsLookup, request = (url,options,
         const records = viaProxy || viaOwner ? null : isIP(hostname) ? [{address:hostname,family:isIP(hostname)}] : await withAbort(lookup(hostname,{all:true,verbatim:true}),combined);
         if (records && (!records.length || records.some(record=>!isPublicAddress(record.address)))) throw new PublicSourceError('SOURCE_ACCESS','来源域名解析到非公开地址，已停止请求');
         const pinned = records?.[0];
+        // A redirect is a new request. Never forward the previous host's tag.
+        const range=partial&&partial.urlHash===urlHash(url)?partial:null;
+        if(range)partial=null;
         const response = await new Promise((resolve,reject)=>{
           let settled = false,streamingBody;
           const done = (error,result)=>{ if (settled) return; settled=true; error ? reject(error) : resolve(result); };
           const send = viaProxy ? (url,options,callback)=>proxyRequest(proxy,url,options,callback) : request;
           const req = send(url,{method:'GET',agent:viaOwner&&!viaProxy?(ownerAgent??=new https.Agent({keepAlive:false,proxyEnv})):false,signal:combined,maxHeaderSize:16384,
-            headers:{'User-Agent':'Coconut/0.1 public-podcast-reader','Accept':'*/*','Accept-Encoding':'identity'},
+            headers:{'User-Agent':'Coconut/0.1 public-podcast-reader','Accept':'*/*','Accept-Encoding':'identity',
+              ...(range?{Range:'bytes='+range.offset+'-','If-Range':range.etag}:{})},
             // Direct sockets use the checked IP; tunneled sockets must never
             // perform local origin DNS or fall back outside the proxy.
             ...(!viaOwner?{lookup:(_host,options,callback)=>pinned ? options.all ? callback(null,[pinned]) : callback(null,pinned.address,pinned.family) : callback(new Error('代理模式不能回退到来源 DNS'))}: {})},res=>{
@@ -161,7 +188,13 @@ export function createPublicFetcher({lookup = dnsLookup, request = (url,options,
               const location = res.headers.location; done(null,{redirect:location}); res.destroy(); return;
             }
             if (redirectOnly) return fail('SOURCE_REDIRECT','短链接未返回可用重定向');
-            if (res.statusCode !== 200) return fail('SOURCE_HTTP',`公开来源返回 HTTP ${res.statusCode}；未使用登录、Cookie 或识别回退`);
+            const resumed=range!==null&&res.statusCode===206;
+            if(range&&(res.statusCode===416||resumed&&!matchingRange(res,range))){
+              // Headers alone rejected the suffix. No bytes have reached storage.
+              done(null,{restart:true});res.destroy();return;
+            }
+            if (res.statusCode !== 200&&!resumed) return fail('SOURCE_HTTP',`公开来源返回 HTTP ${res.statusCode}；未使用登录、Cookie 或识别回退`);
+            if(!resumed&&res.headers['content-range']!==undefined)return fail('SOURCE_TRANSFER','来源返回了意外的媒体区间');
             if (res.headers['content-encoding'] && res.headers['content-encoding'].toLowerCase() !== 'identity') return fail('SOURCE_TYPE','来源忽略未压缩请求；已停止以避免解压资源失控');
             const type = mime(res.headers['content-type']);
             const mediaOnly = inspectMedia && isMediaType(type);
@@ -169,9 +202,10 @@ export function createPublicFetcher({lookup = dnsLookup, request = (url,options,
             const limit = mediaOnly ? maxMediaBytes : maxBytes;
             const length = res.headers['content-length'];
             if (length !== undefined && (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length)) || Number(length)>limit)) return fail('SOURCE_LIMIT','来源文件超过允许大小或长度无效');
-            const metadata = {url:url.href,type,length:length===undefined ? null : Number(length)};
+            const metadata = {url:url.href,type,length:resumed?range.totalBytes:length===undefined ? null : Number(length)};
             if (mediaOnly) {done(null,{...metadata,body:Buffer.alloc(0)});res.destroy();return;}
-            let bytes=0,lastProgress=null;
+            const offset=resumed?range.offset:0;
+            let bytes=offset,lastProgress=null;
             // Only accepted response bodies report bytes; redirects, inspection
             // and rejected headers never look like a download. Keep callbacks
             // bounded even for a source that sends many tiny chunks.
@@ -190,25 +224,33 @@ export function createPublicFetcher({lookup = dnsLookup, request = (url,options,
             };
             if(!reportProgress())return;
             if(consume){
+              const etag=res.headers.etag;
+              const transfer=isMediaType(type)&&metadata.length>0&&isStrongETag(etag)&&!(res.headersDistinct?.etag?.length>1)
+                ?{offset,etag,totalBytes:metadata.length,urlHash:urlHash(url),type}:null;
               let complete=false;
               const body=Readable.from((async function*(){
                 try{
                   for await(const chunk of res){
                     if(chunk.length)progress();bytes+=chunk.length;
                     if(bytes>limit)throw new PublicSourceError('SOURCE_LIMIT','来源文件超过允许大小');
+                    if(metadata.length!==null&&bytes>metadata.length)throw new PublicSourceError('SOURCE_TRANSFER','来源文件超过声明长度');
                     if(!reportProgress())return;
                     yield chunk;
                   }
-                  if(!bytes||length!==undefined&&bytes!==Number(length))throw new PublicSourceError('SOURCE_TRANSFER','来源文件传输不完整');
+                  if(bytes===offset||metadata.length!==null&&bytes!==metadata.length)throw new PublicSourceError('SOURCE_TRANSFER','来源文件传输不完整');
                   if(!reportProgress(true))return;
                   complete=true;
                 }catch(error){if(error instanceof PublicSourceError)throw error;throw new PublicSourceError('SOURCE_TRANSFER','公开来源传输中断');}
               })(),{signal:combined});
               streamingBody=body;
-              Promise.resolve().then(()=>consume({...metadata,body})).then(value=>{
+              // The consumer may still be opening its file when upstream closes.
+              res.once('error',()=>body.destroy(new PublicSourceError('SOURCE_TRANSFER','公开来源传输中断')));
+              Promise.resolve().then(()=>consume({...metadata,body,...(transfer?{transfer}:{})})).then(value=>{
                 if(!complete)throw new PublicSourceError('SOURCE_TRANSFER','来源媒体未完整保存');
                 done(null,{...metadata,consumed:value});
-              }).catch(error=>done(error)).finally(()=>{body.destroy();res.destroy();});
+              }).catch(error=>done(error?.code==='ENOSPC'
+                ?new PublicSourceError('SOURCE_STORAGE','本机磁盘空间不足，请释放空间后重试。')
+                :error)).finally(()=>{body.destroy();res.destroy();});
               return;
             }
             const chunks=[];
@@ -225,13 +267,15 @@ export function createPublicFetcher({lookup = dnsLookup, request = (url,options,
           req.on('error',()=>{const error=new PublicSourceError('SOURCE_NETWORK','无法连接公开来源');if(streamingBody)streamingBody.destroy(error);else done(error);});
           req.end();
         });
+        // One full retry at the checked URL, with fresh DNS and the same deadline.
+        if(response.restart)continue;
         if (!Object.hasOwn(response,'redirect')) return response;
         if (!response.redirect || redirects===4) throw new PublicSourceError('SOURCE_REDIRECT','来源重定向过多或缺少目标');
         const next = publicUrl(response.redirect,url);
         if (url.protocol==='https:' && next.protocol!=='https:') throw new PublicSourceError('SOURCE_REDIRECT','不允许 HTTPS 降级重定向');
         // A caller that validates a short-link destination owns any subsequent fetch.
         if (redirectOnly) return {url:url.href,redirect:next.href};
-        url=next;
+        redirects++;url=next;
       }
     } catch(error) {
       if(signal?.aborted)throw new PublicSourceError('SOURCE_CANCELLED','来源请求已取消或超时');

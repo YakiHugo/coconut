@@ -1,4 +1,5 @@
 import {transcriptionConfig} from '../desktop/transcription-config.mjs';
+import {sourceMediaBudget} from '../desktop/source-media.mjs';
 /** Deployment configuration is read once, before opening storage or sockets. */
 import path from 'node:path';
 import {homedir} from 'node:os';
@@ -26,5 +27,5 @@ export function serviceConfig(env=process.env){
   if(reviewProvider&&!['codex','kimi','claude'].includes(reviewProvider))throw Error('Unsupported transcript review provider');
   if(reviewModel&&!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(reviewModel))throw Error('Invalid transcript review model');
   return Object.freeze({host,port:Number(portText),dataDirectory,publicOrigin,ownerToken,backendLabel:env.COCONUT_BACKEND_LABEL||'Coconut',network,podcastDownloadPolicy:podcastDownloadPolicyFromEnvironment(env),
-    captionPython:env.COCONUT_CAPTION_PYTHON||null,readingPython:env.COCONUT_READING_PYTHON||null,asrPython,asrProfile,modelDirectory,reviewProvider,reviewModel});
+    sourceMediaBudget:sourceMediaBudget(env),captionPython:env.COCONUT_CAPTION_PYTHON||null,readingPython:env.COCONUT_READING_PYTHON||null,asrPython,asrProfile,modelDirectory,reviewProvider,reviewModel});
 }

@@ -22,7 +22,7 @@ export function TranscriptReviewPanel({store,documentKey,onLocate}:{store:AppSto
   return()=>observer.disconnect();
  },[documentKey,Boolean(doc?.segments.length)]);
  useEffect(()=>{
-  const started=(event:Event)=>{if((event as CustomEvent<string>).detail===documentKey)setRefresh(value=>value+1);};
+  const started=(event:Event)=>{if((event as CustomEvent<string>).detail===documentKey){setActivated(documentKey);setRefresh(value=>value+1);}};
   const changed=()=>setRefresh(value=>value+1);
   window.addEventListener('coconut-reading-review-started',started);
   window.addEventListener('coconut-client-changed',changed);
@@ -34,7 +34,24 @@ export function TranscriptReviewPanel({store,documentKey,onLocate}:{store:AppSto
   void Promise.all([api('capabilities'),api('jobs?key='+encodeURIComponent(documentKey))]).then(([caps,list])=>{if(request!==generation.current)return;const latest=list.jobs?.[0]||null;if(refresh===0&&latest?.kind==='reading'&&latest.state==='applied')initialDraft.current=latest.id;setProvider(latest?.provider||caps.defaultProvider||'codex');setModel(latest?.model||'');setJob(latest);setReading(caps.reading===true);}).catch(error=>{if(request===generation.current)setMessage(error.message);}).finally(()=>{if(request===generation.current)setLoading(false);});
   return()=>{generation.current++;};
  },[documentKey,Boolean(doc?.segments.length),refresh,activated]);
- useEffect(()=>{if(!job||job.documentKey!==documentKey||!live(job))return;const request=generation.current;const timer=setTimeout(()=>{void api('jobs/'+job.id).then(value=>{if(request===generation.current)setJob(value.job);}).catch(error=>{if(request===generation.current)setMessage(error.message);});},1500);return()=>clearTimeout(timer);},[job,documentKey]);
+ useEffect(()=>{
+  if(!job||job.documentKey!==documentKey||!live(job))return;
+  const request=generation.current;
+  let active=true,timer:ReturnType<typeof setTimeout>;
+  const poll=async()=>{
+   try{
+    const value=await api('jobs/'+job.id);
+    if(active&&request===generation.current){setMessage('');setJob(value.job);}
+   }catch(error){
+    if(active&&request===generation.current){
+     setMessage(error instanceof Error?error.message:'暂时无法读取精校进度');
+     timer=setTimeout(poll,5000);
+    }
+   }
+  };
+  timer=setTimeout(poll,1500);
+  return()=>{active=false;clearTimeout(timer);};
+ },[job,documentKey]);
  useEffect(()=>{
   if(!job||job.documentKey!==documentKey||!['ready','applied'].includes(job.state)||dirty||unsaved||saving.current===generation.current)return;
   const request=generation.current,active=job;saving.current=request;

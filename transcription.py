@@ -483,8 +483,9 @@ def _qwen_document(request, source, work, profile, speaker_count, backend, optio
                 raise ValueError('Transcription work belongs to another recording')
         else:
             save_document(source_identity, manifest)
-        maximum = options.get('max_decoded_frames')
-        audio = prepare_audio(source, directory) if maximum is None else prepare_audio(source, directory, max_frames=maximum)
+        audio_files = options['audio_files']
+        audio = prepare_audio(source, directory, max_frames=options.get('max_decoded_frames'),
+                              audio_files=audio_files)
         frames = _wav_frames(audio)
         duration = frames / SAMPLE_RATE
         expected = request.get('media_duration')
@@ -494,7 +495,8 @@ def _qwen_document(request, source, work, profile, speaker_count, backend, optio
             raise ValueError('Audio duration does not match the transcript source')
         try:
             from audio_vad import speech_evidence
-            vad = speech_evidence(audio, source, directory, model=profile.get('vad_model'), check=check)
+            vad = speech_evidence(audio, source, directory, model=profile.get('vad_model'), check=check,
+                                  audio_files=audio_files)
             chunks, hard_seams = plan_silence_chunks(frames, vad['speech_frames'],
                 options['chunk_seconds'], options['context_seconds'])
             result = _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check)
@@ -504,7 +506,7 @@ def _qwen_document(request, source, work, profile, speaker_count, backend, optio
             document = make_document(result, request.get('title', '文字稿'), '')
             document['media_duration'] = duration
             repair_transcribed_clocks(document, audio, directory, profile.get('align_model'),
-                                       getattr(backend, 'aligner', None), check=check)
+                                       getattr(backend, 'aligner', None), check=check, audio_files=audio_files)
         finally:
             backend.release('aligner')
         check()
@@ -519,7 +521,7 @@ def _qwen_document(request, source, work, profile, speaker_count, backend, optio
         if profile.get('segmentation'):
             from audio_speakers import diarize_recording, fuse_speakers
             turns = diarize_recording(audio, directory / 'speakers', profile['segmentation'], profile['embedding'],
-                expected_speakers=speaker_count, check=check,
+                expected_speakers=speaker_count, check=check, audio_files=audio_files,
                 progress=lambda index, total: emit(phase='speakers', chunk=index, chunks=total))
             cues = fuse_speakers(document['segments'], turns, check=check)
             document['segments'] = cues
@@ -531,11 +533,12 @@ def _qwen_document(request, source, work, profile, speaker_count, backend, optio
         document = correct_verified_names(document, request.get('name_corrections'))
         emit(phase='save')
         save_document(document, work / 'result.json')
+        audio_files.release_pcm()
         emit(phase='done')
 
 
 def run(request, *, qwen_backend=None, pipeline_options=None):
-    from audio_pipeline import run_audio_pipeline, _file_digest
+    from audio_pipeline import AudioFiles
     from transcript import make_document, save_document
     profile = request['profile']
     status = probe(profile)
@@ -545,7 +548,8 @@ def run(request, *, qwen_backend=None, pipeline_options=None):
     if not source.is_absolute() or not work.is_absolute():
         raise ValueError('Absolute owned paths required')
     work.mkdir(parents=True, exist_ok=True)
-    if _file_digest(source) != request['sha256']:
+    audio_files = AudioFiles()
+    if audio_files.digest(source) != request['sha256']:
         raise ValueError('Source media changed')
     speaker_count = request.get('speaker_count')
     if speaker_count is not None and (type(speaker_count) is not int or not 1 <= speaker_count <= 32):
@@ -558,7 +562,7 @@ def run(request, *, qwen_backend=None, pipeline_options=None):
             raise ValueError('Both acoustic models are required')
         if profile['backend'] != 'qwen-mlx':
             speaker_backend = SherpaSpeakerBackend(Path(profile['segmentation']), Path(profile['embedding']))
-    options = dict(work_dir=work / 'audio', speaker_backend=speaker_backend,
+    options = dict(work_dir=work / 'audio', speaker_backend=speaker_backend, audio_files=audio_files,
                    chunk_seconds=240, context_seconds=5,
                    progress=lambda index, total: emit(phase='recognize', chunk=index + 1, chunks=total))
     if pipeline_options:
@@ -569,7 +573,7 @@ def run(request, *, qwen_backend=None, pipeline_options=None):
     if profile['backend'] == 'moss-mlx':
         from moss_asr import run_moss_pipeline
         result = run_moss_pipeline(source, model_path=profile['asr_model'],
-                                   work_dir=work / 'moss', title=request.get('title', ''),
+                                   work_dir=work / 'moss', title=request.get('title', ''), audio_files=audio_files,
                                    hotwords=request.get('hotwords'),
                                    progress=lambda index, total: emit(phase='recognize', chunk=index + 1, chunks=total))
         model = Path(profile['asr_model']).name

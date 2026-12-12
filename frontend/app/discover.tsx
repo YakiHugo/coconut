@@ -138,7 +138,9 @@ export function Discover({ store }: {
                     updateSession({receipt:null,attempt:null,error:'',languageRequired:false,languageChoices:[]});
                     owner.current=null;setBusy(false);
                     if(store.select(doc.key)){
-                        if(doc.segments.length&&reviewChoice.checked)void queueReadingReview(store,doc,reviewChoice.provider);
+                        // Reopening an existing source resumes its receipts. Re-review
+                        // of an existing manuscript is an explicit reader action.
+                        if(!existing&&doc.segments.length&&reviewChoice.checked)void queueReadingReview(store,doc,reviewChoice.provider);
                         void acquireSourceAudio(store,doc.key,undefined,{language:attempt.language,track:attempt.track,
                             ...(!doc.segments.length&&reviewChoice.checked?{after_transcription_review:reviewChoice.provider}:{})
                         }).catch(error=>{

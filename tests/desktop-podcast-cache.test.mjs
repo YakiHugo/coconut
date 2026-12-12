@@ -466,3 +466,157 @@ test('an invalid discovery URL cannot discard a valid completed source snapshot'
   assert.equal((await sources.importEpisode(selection())).feed_reused,true);
   assert.equal(reads(feedUrl),1);
 });
+
+const chapterUrl = 'https://publisher.example.org/chapters.json';
+const chapterFeed = (version='original', count=3) => rss(version,count).replaceAll(
+  '</item>', '<description>00:00 Intro\n00:05 End</description><podcast:chapters url="'+chapterUrl+'"/></item>');
+const chapters = title => resource(chapterUrl,JSON.stringify({chapters:[{startTime:0,title}]}),'application/json');
+const mediaRequest = (version='original') => ({...selection(),mediaUrl:'https://media.example.org/'+version+'-1.mp3'});
+
+test('opening an episode, checking its transcript and downloading share only normalized chapter data', async () => {
+  let version='original';
+  const {sources,reads,calls}=service({source:url=>url===chapterUrl?chapters(version):resource(url,chapterFeed(version))});
+  await sources.discover({url:feedUrl});
+  assert.equal(reads(chapterUrl),0);
+  const opened=await sources.openEpisodeMedia(selection());
+  const context=opened.episode.transcription_context;
+  assert.equal(context.chapters[0].title,'original');
+  context.chapters[0].title='client edit';
+  const [captions,media]=await Promise.all([
+    sources.importEpisode(selection(),{authorOnly:true}),sources.downloadMedia(mediaRequest())
+  ]);
+  assert.equal(captions.document.transcription_context.chapters[0].title,'original');
+  assert.equal(media.transcription_context.chapters[0].title,'original');
+  assert.equal(reads(chapterUrl),1);
+  assert.equal(calls.find(call=>call.url===chapterUrl).options.timeoutMs,5000);
+  assert.equal(reads(feedUrl),2,'the transfer still reads a fresh enclosure');
+  assert.equal(reads(mediaRequest().mediaUrl),1);
+  version='updated';
+  await assert.rejects(sources.downloadMedia(mediaRequest()),/当前的公开 enclosure/);
+  assert.equal(reads(chapterUrl),1,'an invalid enclosure cannot trigger a chapter lookup');
+  assert.equal((await sources.downloadMedia(mediaRequest(version))).transcription_context.chapters[0].title,version);
+  assert.equal(reads(chapterUrl),2,'changed publisher metadata invalidates the result even with the same chapter URL');
+});
+
+test('chapter reuse is bounded by episode, publisher, insertion count and a non-sliding 60-second lifetime',async()=>{
+  let time=1000;
+  const {sources,reads}=service({now:()=>time,source:url=>url===chapterUrl?chapters('Intro'):resource(url,chapterFeed('original',9))});
+  const catalog=await sources.discover({url:feedUrl});
+  for(const item of catalog.episodes)await sources.openEpisodeMedia({feedUrl,episodeId:item.id});
+  assert.equal(reads(chapterUrl),9);
+  await sources.openEpisodeMedia(selection());
+  assert.equal(reads(chapterUrl),10,'oldest of nine entries was evicted');
+  await sources.openEpisodeMedia(selection(0,'https://other.example.org/feed.xml'));
+  assert.equal(reads(chapterUrl),11);
+  time+=59999;
+  await sources.openEpisodeMedia(selection());
+  assert.equal(reads(chapterUrl),11);
+  time++;
+  await sources.openEpisodeMedia(selection());
+  assert.equal(reads(chapterUrl),12);
+  time--;
+  await sources.openEpisodeMedia(selection());
+  assert.equal(reads(chapterUrl),13);
+});
+
+test('malformed and unavailable chapters keep the notes usable and allow an immediate retry',async()=>{
+  const responses=[new Error('offline'),resource(chapterUrl,'{'),chapters(''),chapters('Published')];
+  const {sources,reads}=service({source:url=>{
+    if(url!==chapterUrl)return resource(url,chapterFeed());
+    const response=responses.shift();
+    if(response instanceof Error)throw response;
+    return response;
+  }});
+  for(let attempt=0;attempt<3;attempt++){
+    const result=await sources.openEpisodeMedia(selection());
+    assert.deepEqual(result.episode.transcription_context.chapters,[{start:0,title:'Intro'},{start:5,title:'End'}]);
+  }
+  assert.equal((await sources.openEpisodeMedia(selection())).episode.transcription_context.chapters[0].title,'Published');
+  assert.equal(reads(chapterUrl),4);
+});
+
+test('an explicit refresh fences off a pending chapter read and a failed refresh discards the last success',async()=>{
+  const gate=deferred(),started=deferred();
+  let rejectFeed=false,count=0;
+  const {sources,reads}=service({source:url=>{
+    if(url===chapterUrl){
+      if(++count===1){started.resolve();return gate.promise;}
+      return chapters('new '+count);
+    }
+    if(rejectFeed)throw Error('offline');
+    return resource(url,chapterFeed());
+  }});
+  const old=sources.openEpisodeMedia(selection());
+  await started.promise;
+  await sources.discover({url:feedUrl});
+  const title=async()=> (await sources.openEpisodeMedia(selection())).episode.transcription_context.chapters[0].title;
+  assert.equal(await title(),'new 2');
+  gate.resolve(chapters('old'));
+  await old;
+  assert.equal(await title(),'new 2');
+  rejectFeed=true;
+  await assert.rejects(sources.discover({url:feedUrl}),/offline/);
+  rejectFeed=false;
+  assert.equal(await title(),'new 3');
+  assert.equal(reads(chapterUrl),3);
+});
+
+test('the media request starts during a pending chapter lookup and survives cancellation of another waiter',async()=>{
+  const gate=deferred(),mediaStarted=deferred(),chapterStarted=deferred(),controller=new AbortController();
+  let chapterSignal,count=0;
+  const sources=createPodcastSources({fetchResource:async(url,options)=>{
+    if(url===feedUrl)return resource(url,chapterFeed());
+    if(url===chapterUrl){count++;chapterSignal=options.signal;chapterStarted.resolve();return gate.promise;}
+    assert.equal(url,mediaRequest().mediaUrl);
+    mediaStarted.resolve();
+    await options.consume(resource(url,'audio','audio/mpeg'));
+    return {consumed:true};
+  }});
+  const opening=sources.openEpisodeMedia(selection(),{signal:controller.signal});
+  await chapterStarted.promise;
+  const media=sources.downloadMedia(mediaRequest(),{consume:async value=>{
+    assert.equal(value.transcription_context.chapters[0].title,'Published');
+  }});
+  await mediaStarted.promise;
+  controller.abort();
+  await assert.rejects(opening,{name:'AbortError'});
+  assert.equal(chapterSignal.aborted,false);
+  gate.resolve(chapters('Published'));
+  assert.equal((await media).transcription_context.chapters[0].title,'Published');
+  assert.equal(count,1);
+});
+
+test('a failed media request releases its last chapter waiter, including when chapter transport ignores cancellation',async()=>{
+  const gate=deferred();
+  let chapterSignal;
+  const sources=createPodcastSources({fetchResource:async(url,{signal})=>{
+    if(url===feedUrl)return resource(url,chapterFeed());
+    if(url===chapterUrl){
+      if(chapterSignal)return chapters('retry');
+      chapterSignal=signal;
+      return gate.promise;
+    }
+    throw Error('media offline');
+  }});
+  await assert.rejects(sources.downloadMedia(mediaRequest()),/media offline/);
+  assert.equal(chapterSignal.aborted,true);
+  gate.resolve(chapters('stale'));
+  assert.equal((await sources.openEpisodeMedia(selection())).episode.transcription_context.chapters[0].title,'retry');
+});
+
+test('two active media transfers leave transcript discovery available and release capacity after failure',async()=>{
+  const gate=deferred();
+  const sources=createPodcastSources({fetchResource:async url=>{
+    if(url===feedUrl)return resource(url,rss());
+    if(url.endsWith('.vtt'))return resource(url,transcript,'text/vtt');
+    if(url.includes('slow'))await gate.promise;
+    return resource(url,'audio','audio/mpeg');
+  }});
+  const pending=['one','two'].map(host=>sources.downloadMedia({url:'https://'+host+'.example.org/slow.mp3'}));
+  await assert.rejects(sources.downloadMedia(mediaRequest()),/最多同时下载/);
+  assert.equal((await sources.importEpisode(selection(),{authorOnly:true})).status,'ready');
+  const stopped=Promise.all(pending.map(job=>assert.rejects(job,/interrupted/)));
+  gate.reject(Error('interrupted'));
+  await stopped;
+  assert.equal((await sources.downloadMedia(mediaRequest())).kind,'audio');
+});

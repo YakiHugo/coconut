@@ -6,11 +6,13 @@ const {project}=require('../reader/canonical-library.js');
 const {processingSnapshot,sourceSignature}=require('../shared/transcript-resources.js');
 const {mergeAlignmentCandidate}=require('../shared/source-alignment.js');
 import {attachTranscript} from '../shared/attach-transcript.mjs';
+import {readingInputDigest} from './transcript-review-jobs.mjs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {captionSource} from './caption-service.mjs';
 import {PublicSourceError} from './public-http.mjs';
+import {SourceMediaCapacityError} from './source-media.mjs';
 import {VideoSourceError,videoSourceErrorDetails} from './video-audio-service.mjs';
 const localErrors=new WeakSet();
 const fail=(message,status=400)=>{const error=Object.assign(Error(message),{status});localErrors.add(error);return error;};
@@ -19,7 +21,7 @@ function storedErrorDetails(raw){try{return typeof raw==='string'&&raw.length<=2
 const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 const TYPES={'audio/mpeg':'mp3','audio/mp4':'m4a','audio/wav':'wav','audio/ogg':'ogg','audio/flac':'flac','audio/webm':'webm','video/mp4':'mp4','video/webm':'webm'};
 const ALIASES={'audio/mp3':'audio/mpeg','audio/x-m4a':'audio/mp4','audio/wave':'audio/wav','audio/x-wav':'audio/wav','audio/x-flac':'audio/flac'};
-export async function createSourceJobs({directory,libraryStore,mediaStore,podcastSources,videoAudioService=null,captionService=null,cleanReadingJobs=null,transcriber,reviewer=null,reviewProvider='',reviewModel=''}){
+export async function createSourceJobs({directory,libraryStore,mediaStore,podcastSources,videoAudioService=null,captionService=null,cleanReadingJobs=null,reviewJobs=null,transcriber,reviewer=null,reviewProvider='',reviewModel=''}){
  if(reviewProvider&&!['codex','kimi','claude'].includes(reviewProvider))throw fail('转录后校对提供商无效');
  if(!path.isAbsolute(directory)||!libraryStore||!mediaStore)throw fail('Source tasks require an owned library',503);
  await mkdir(directory,{recursive:true,mode:0o700});
@@ -40,16 +42,23 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
  }
  for(const task of db.prepare("SELECT id FROM jobs WHERE kind='download_transcribe' AND state='interrupted'").all())if(uuid(task.id))await cleanAttemptAudio(path.join(directory,task.id,'attempts'));
  db.exec('CREATE TABLE IF NOT EXISTS job_receipts (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, request TEXT NOT NULL, binding TEXT NOT NULL)');
+ db.exec('CREATE TABLE IF NOT EXISTS review_handoffs (job_id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL, error TEXT)');
  let admissionOwner=null,pendingAdmissions=0;
  let closing=false,creation=Promise.resolve(),shutdownPromise;
- // One I/O worker and one inference worker; never run two models together.
- const lanes=new Map(),listeners=new Set(),handoffs=new Map();
+ // Terminal jobs remain addressable as receipts, outside the live queue.
+ db.exec(`CREATE INDEX IF NOT EXISTS source_history ON jobs(binding,kind,created DESC);
+  CREATE INDEX IF NOT EXISTS active_source_jobs ON jobs(state) WHERE state IN ('running','queued');
+  CREATE INDEX IF NOT EXISTS source_receipts ON job_receipts(job_id)`);
+ function checkSlots(required){
+  if(required&&db.prepare("SELECT count(*) AS n FROM jobs WHERE state IN ('running','queued')").get().n+required>256)
+   throw fail('来源任务队列已满，请等待其他任务完成后重试',409);
+ }
+ const attempts=new Map(),listeners=new Set(),handoffs=new Map();
  const emit=(key,type='source-job',details={})=>{for(const listener of listeners)listener({key,type,...details});};
  const lastJob=(binding,kind)=>db.prepare('SELECT * FROM jobs WHERE binding=? AND kind=? ORDER BY created DESC,rowid DESC LIMIT 1').get(binding,kind);
  const publishResult=value=>JSON.parse(value.request).saveResult===true;
  const autoDownload=value=>JSON.parse(value.request).automatic===true;
  const videoTitle=video=>(video.provider==='youtube'?'YouTube':'B 站')+' '+video.mediaId;
- const laneFor=kind=>kind==='download_transcribe'?['download','inference']:[kind==='download'?'download':kind==='captions'?'captions':'inference'];
  const combined=kind=>kind==='download_transcribe';
  const requireMissingTranscript=(kind,document)=>{
   if((kind==='transcribe'||combined(kind))&&document.segments.length)throw fail('此项目已有文字稿，请使用已有稿对齐',409);
@@ -77,7 +86,10 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   const operation=value.operation?JSON.parse(value.operation):null,current=libraryStore.get(value.document_key)?.document;
   const matchingContext=combined(value.kind)?currentCombined(value,operation):value.kind!=='transcribe'||!operation?.recognition_document||current&&JSON.stringify(operation.recognition_document)===JSON.stringify(recognitionSnapshot(current,value.binding));
   const request=JSON.parse(value.request);
+  const reviewHandoff=value.document_revision&&operation?.after_transcription_review&&
+   db.prepare('SELECT state,error FROM review_handoffs WHERE job_id=?').get(value.id);
   return {automatic:request.automatic===true||request.saveResult===true,documentRevision:value.document_revision,
+   ...(reviewHandoff?{reviewHandoff}:{}),
    ...(value.kind==='captions'?{languages:JSON.parse(value.phase||'{}').languages||[],tracks:JSON.parse(value.phase||'{}').tracks||[],language:operation?.language||''}:{}),
    id:value.id,documentKey:value.document_key,binding:value.binding,source:value.source,kind:value.kind,state:value.state,phase:value.phase,currentProfile:!['transcribe','align','download_transcribe'].includes(value.kind)||value.engine==='direct-v1'&&JSON.stringify(operation.profile)===JSON.stringify(transcriber?.profile)&&Boolean(matchingContext),...(operation?.after_transcription_review?{readingReviewProvider:operation.after_transcription_review}:{}),resultAvailable:['transcribe','align','download_transcribe'].includes(value.kind)&&value.engine==='direct-v1'&&value.state==='ready'&&!value.document_revision&&Boolean(matchingContext),mediaReady:Boolean(operation?.fingerprint),assetSha256:operation?.fingerprint||null,ingestionId:value.ingestion_id||null,error:value.error,error_details:storedErrorDetails(value.error_details),created:value.created,updated:value.updated};
  }
@@ -96,13 +108,38 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   emit(value.document_key,'document',{revision:receipt.token.revision});
   return next;
  }
+ function submitSavedReview(value){
+  const pending=db.prepare("SELECT digest FROM review_handoffs WHERE job_id=? AND state='pending'").get(value.id);
+  if(!pending)return;
+  let error=null;
+  try{
+   owned(value);
+   const provider=JSON.parse(value.request).after_transcription_review;
+   if(!provider||JSON.parse(value.operation).after_transcription_review!==provider||!reviewJobs?.createFromSource)
+    throw fail('精校尚未提交，请在文字整理中确认精校',409);
+   reviewJobs.createFromSource({id:value.id,key:value.document_key,provider,digest:pending.digest});
+  }catch(reason){
+   error=reason?.status===409?reason.message:'精校尚未提交，请在文字整理中确认精校';
+  }
+  db.prepare('UPDATE review_handoffs SET state=?,error=? WHERE job_id=?').run(error?'failed':'submitted',error,value.id);
+ }
  function saveTranscript(value,raw){
   owned(value);
   const current=libraryStore.get(value.document_key);
   requireMissingTranscript('transcribe',current.document);
   const video=videoSource(current.document);
   const title=video&&current.document.title===videoTitle(video)&&typeof raw.title==='string'&&raw.title.trim()?raw.title:current.document.title;
-  return trackCommit(value,current,attachTranscript({...current.document,title},raw,Coconut,project));
+  const document=attachTranscript({...current.document,title},raw,Coconut,project);
+  const provider=JSON.parse(value.request).after_transcription_review;
+  // Write the exact input digest before the library commit. Startup can only
+  // complete this handoff for the matching published document and lifetime.
+  if(provider&&provider===JSON.parse(value.operation).after_transcription_review){
+   db.prepare("INSERT INTO review_handoffs(job_id,digest,state) VALUES(?,?,'pending') ON CONFLICT(job_id) DO UPDATE SET digest=excluded.digest WHERE state='pending'")
+    .run(value.id,readingInputDigest(document));
+  }
+  const saved=trackCommit(value,current,document);
+  if(provider)submitSavedReview(value);
+  return saved;
  }
  async function prepareReading(document){
   if(!cleanReadingJobs)return;
@@ -180,7 +217,8 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   return Promise.resolve().then(()=>reviewer.prepareContext(document,{directory,provider,model,signal}))
    .catch(()=>document);
  }
- async function perform(value,signal){
+ async function perform(value,attempt){
+  const {signal}=attempt.controller;
   update(value.id,'running');
   let acceptingProgress=true,progressTimer;
   const setPhase=phase=>{
@@ -197,29 +235,28 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
    const initial=JSON.parse(value.operation||'{}'),contextDirectory=path.join(directory,value.id,'context');
    const contextOptions={...initial.review,provider:initial.review?.provider||initial.after_transcription_review,
     directory:contextDirectory,signal};
-   let contextPromise=null,contextInput=null;
    const prefetch=(document,snapshot)=>{
     const candidate={...document,...snapshot},key=JSON.stringify([candidate.title,candidate.transcription_context,
      candidate.speaker_identity_evidence,candidate.transcription_glossary]);
-    if(key!==contextInput){
-     contextInput=key;
-     contextPromise=prepareRecognitionContext(candidate,contextOptions);
+    if(key!==attempt.contextInput){
+     attempt.contextInput=key;
+     attempt.contextPromise=prepareRecognitionContext(candidate,contextOptions);
     }
-    return contextPromise;
+    return attempt.contextPromise;
    };
    if(value.kind==='transcribe'||combined(value.kind)){
     const document=libraryStore.get(value.document_key).document;
     prefetch(document,initial.recognition_document||recognitionSnapshot(document,value.binding));
    }
 
-   if(value.kind==='download'||combined(value.kind)&&!JSON.parse(value.operation).fingerprint){
+   if(attempt.lane==='download'){
     setPhase({phase:'resolve'});
     const document=libraryStore.get(value.document_key).document,source=document.podcast_source;
-    if(autoDownload(value)&&!JSON.parse(value.operation||'{}').force_download&&await mediaStore.read(value.document_key,value.binding)){
+    if(autoDownload(value)&&!initial.force_download&&await mediaStore.read(value.document_key,value.binding)){
      if(!signal.aborted&&!closing){update(value.id,'ready');emit(value.document_key,'media');maybeTranscribe(value.document_key,value.binding);}return;
     }
-    let media,consumed=false;
-    const operation=combined(value.kind)?JSON.parse(value.operation):null;
+    let media,prefix,consumed=false;
+    const operation=combined(value.kind)?initial:null;
     const consume=async result=>{
      if(consumed)throw fail('原声任务重复提交媒体',409);
      owned(value);
@@ -234,7 +271,8 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
       if(context?.source_url===document.source_url)operation.transcription_context=context;
       prefetch(document,operation.recognition_document);
      }
-     const record=await mediaStore.save(value.document_key,value.source,body,{type,name:'source.'+extension,signal,expectedSha256:result.sha256,expectedSize:result.size,onReceived:size=>{receiving=false;if(!operation)setPhase({phase:'save',receivedBytes:size,totalBytes});}});
+     const record=await mediaStore.save(value.document_key,value.source,body,{type,name:'source.'+extension,signal,expectedSha256:result.sha256,expectedSize:result.size,
+      prefix,transfer:result.transfer,onReceived:size=>{receiving=false;if(!operation)setPhase({phase:'save',receivedBytes:size,totalBytes});}});
      if(operation){operation.fingerprint=record.sha256;operation.size=record.size;db.prepare('UPDATE jobs SET operation=? WHERE id=?').run(JSON.stringify(operation),value.id);}
 
      consumed=true;
@@ -257,7 +295,14 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
     if(source?.media_url){
      const request=source.feed_url?{feedUrl:source.feed_url,episodeId:source.episode_id,mediaUrl:source.media_url}:{url:source.media_url};
      if(source.feed_url&&typeof document.source_url==='string'&&document.source_url.trim()&&['xiaoyuzhoufm.com','www.xiaoyuzhoufm.com'].includes(new URL(source.feed_url).hostname))request.episodeUrl=document.source_url;
-     media=await podcastSources.downloadMedia(request,{signal,consume,onProgress});
+     prefix=await mediaStore.downloadPrefix(value.binding);
+     try{
+      signal.throwIfAborted();
+      media=await podcastSources.downloadMedia(request,{signal,consume,onProgress,resume:prefix.resume});
+     }finally{
+      // A service shutdown is recoverable. Explicit cancellation discards the prefix.
+      await prefix.release(consumed||attempt.cancelled).catch(()=>process.emitWarning('原声断点清理未完成'));
+     }
     }else{
      const video=videoSource(document);
      if(!video)throw fail('此项目没有可获取的原声');
@@ -282,9 +327,9 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
      }
      return;
     }
-    value=row(value.id);
+    return 'inference';
    }
-   const operation=JSON.parse(value.operation);
+   const operation=initial;
    if(value.engine!=='direct-v1')throw fail('旧 Python 队列任务已保留；请明确重试以使用新的转录执行器',409);
    if(JSON.stringify(operation.profile)!==JSON.stringify(transcriber?.profile))throw fail('模型配置已变化，请为当前配置创建新任务',409);
    const input=await mediaStore.localInput(value.document_key,value.binding,operation.fingerprint);
@@ -349,13 +394,15 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
    }
   }catch(error){
    if(!closing&&!signal.aborted){
-    const videoFailure=value.kind==='download'&&error instanceof VideoSourceError;
+    const videoFailure=attempt.lane==='download'&&error instanceof VideoSourceError;
     const conflict=error?.status===409&&!videoFailure;
     let message='任务未完成，已保留处理进度。请检查本地环境后明确重试。';
-    if(value.kind==='download'){
+    if(attempt.lane==='download'){
      message='原声下载未完成，请检查网络或来源后明确重试。';
      if(error instanceof PublicSourceError)message=error.code==='SOURCE_TIMEOUT'?'原声下载超过总时限，请检查网络后重试。':error.message.slice(0,300);
      if(videoFailure)message=error.message;
+     if(error instanceof SourceMediaCapacityError)message=error.message;
+     if(error?.code==='ENOSPC')message='本机磁盘空间不足，请释放空间后重试。';
     }
     if(value.kind==='captions')message=error instanceof Error?error.message.slice(0,300):'作者字幕检查未完成';
     if(conflict)message=localErrors.has(error)||mediaConflicts.has(error?.message)?error.message:'原声或任务绑定发生冲突，请核对来源后明确重试。';
@@ -364,22 +411,51 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   }
   finally{acceptingProgress=false;clearTimeout(progressTimer);}
  }
+ async function runStage(value,attempt){
+  let next;
+  try{next=await perform(value,attempt);}
+  finally{
+   if(next==='inference'&&!closing&&!attempt.controller.signal.aborted){
+    // Keep the binding, prefetched context and cancellation signal across stages.
+    attempt.lane=null;
+    db.prepare("UPDATE jobs SET phase='' WHERE id=?").run(value.id);
+    update(value.id,'queued');
+   }else attempts.delete(value.id);
+   pump();
+  }
+ }
  function pump(){
   if(closing)return;
-  for(const value of db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY created,id").all()){
-   const lane=laneFor(value.kind);
-   // Do not replace or re-fetch the same source while its inference is active.
-   if(lane.some(key=>lanes.has(key))||value.kind!=='captions'&&[...lanes.values()].some(active=>active.kind!=='captions'&&active.binding===value.binding))continue;
-   const active={id:value.id,binding:value.binding,kind:value.kind,controller:new AbortController(),promise:null};
-   for(const key of lane)lanes.set(key,active);
-   active.promise=perform(value,active.controller.signal).finally(()=>{for(const key of lane)lanes.delete(key);pump();});
+  const queued=db.prepare(`SELECT * FROM jobs WHERE state='queued'
+   ORDER BY CASE WHEN kind='download_transcribe' THEN updated ELSE created END,created,id`).all();
+  for(const value of queued){
+   const pending=attempts.get(value.id);
+   if(pending?.lane)continue;
+   const lane=value.kind==='download'||combined(value.kind)&&!JSON.parse(value.operation).fingerprint?'download':
+    value.kind==='captions'?'captions':'inference';
+   const active=[...attempts.values()];
+   if(active.some(a=>a.id!==value.id&&value.kind!=='captions'&&a.kind!=='captions'&&a.binding===value.binding))continue;
+   let origin;
+   if(lane==='download'){
+    const downloads=active.filter(a=>a.lane==='download');
+    if(downloads.length>=2)continue;
+    // The shared video helper accepts one request. Direct media uses the
+    // publisher's enclosure host, regardless of path, query or episode.
+    const mediaUrl=libraryStore.get(value.document_key)?.document?.podcast_source?.media_url;
+    origin=mediaUrl&&URL.canParse(mediaUrl)?new URL(mediaUrl).hostname:'video-helper';
+    if(downloads.some(a=>a.origin===origin))continue;
+   }else if(active.some(a=>a.lane===lane))continue;
+   const attempt=pending||{id:value.id,binding:value.binding,kind:value.kind,controller:new AbortController()};
+   attempt.lane=lane;attempt.origin=origin;
+   attempts.set(value.id,attempt);
+   attempt.promise=runStage(value,attempt);
   }
  }
  function videoSource(document){
   if(!videoAudioService?.sourceAvailable)return null;
   try{const source=captionSource(document.source_url);return videoAudioService.providers?.includes(source.provider)?source:null;}catch{return null;}
  }
- async function createOne(data,internal=false){
+ async function createOne(data,internal=false,staged=null){
   if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);
   if(data?.protocolVersion!==1||!uuid(data.operation_id)||typeof data.key!=='string'||!data.key||data.key.length>1000||!['download','transcribe','align','download_transcribe',...(internal?['captions']:[])].includes(data.kind)||data.consent!==true)throw fail('请明确确认此来源操作');
   if(data.after_transcription_review!==undefined&&(![false,'codex','kimi','claude'].includes(data.after_transcription_review)||!['transcribe','download_transcribe',...(internal?['captions']:[])].includes(data.kind)))throw fail('转录后精校选项无效');
@@ -395,17 +471,20 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   requireMissingTranscript(data.kind,libraryStore.get(data.key).document);
   // Reuse the original task across browsers, including uncertain upload receipts.
   const existing=lastJob(owner.binding,data.kind);
+  if(existing&&data.kind==='captions'&&(JSON.parse(existing.request).after_transcription_review||false)!==(data.after_transcription_review||false))
+   throw fail('原任务的精校选择不同，请在原项目核对。原任务未更改。',409);
   if(existing&&(data.kind==='download'||data.kind==='captions'))return describe(existing);
-  if(db.prepare('SELECT count(*) AS count FROM jobs').get().count>=256)throw fail('来源任务已达保存上限，请保留书架备份并检查服务存储',409);
   let operation=null;
   if(data.kind==='captions'){operation=JSON.stringify({language:data.language||null,track:data.track||null ,...(data.after_transcription_review?{after_transcription_review:data.after_transcription_review}:{})});}
   else if(combined(data.kind)){
    const document=libraryStore.get(data.key).document;
    if(db.prepare("SELECT id FROM jobs WHERE binding=? AND kind='download' AND state IN ('running','queued')").get(owner.binding))throw fail('原声下载正在进行，请完成后再明确转录',409);
-   const record=await mediaStore.read(data.key,owner.binding);
+   // New jobs validate bytes in the exclusive commit below. A reused job
+   // can return early and therefore still needs its own verification here.
+   const record=await mediaStore.read(data.key,owner.binding,{verify:!!existing});
    const unclaimedSaved=existing&&!JSON.parse(existing.operation).fingerprint&&record&&['failed','cancelled','interrupted'].includes(existing.state);
    if(existing&&!unclaimedSaved&&(!data.saveResult||publishResult(existing))&&currentCombined(existing,JSON.parse(existing.operation))&&(JSON.parse(existing.operation).after_transcription_review||false)===(data.after_transcription_review||false)){
-    if(db.prepare('SELECT count(*) AS count FROM job_receipts').get().count>=2048)throw fail('任务回执已达保存上限',409);
+    if(db.prepare('SELECT count(*) AS count FROM job_receipts WHERE job_id=?').get(existing.id).count>=2048)throw fail('此任务回执已达保存上限',409);
     db.prepare('INSERT INTO job_receipts (id,job_id,request,binding) VALUES (?,?,?,?)').run(data.operation_id,existing.id,request,owner.binding);
     return {...describe(existing),requestedOperationId:data.operation_id};
    }
@@ -415,7 +494,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
    operation=JSON.stringify({profile:transcriber.profile,user_snapshot:userSnapshot(document),recognition_document:recognitionSnapshot(document,owner.binding),fingerprint:record?.sha256||null,size:record?.size||null,...(data.after_transcription_review?{after_transcription_review:data.after_transcription_review}:{})});
   }else if(data.kind==='download'){const document=libraryStore.get(data.key).document;if(!document.podcast_source?.media_url&&!videoSource(document))throw fail('此项目没有可获取的原声');}
   else{
-   const record=await mediaStore.read(data.key,owner.binding);if(!record)throw fail('请先保存原声',409);
+   const record=await mediaStore.read(data.key,owner.binding,{verify:!!existing});if(!record)throw fail('请先保存原声',409);
    if(existing){if(existing.engine==='direct-v1'&&(JSON.parse(existing.operation).after_transcription_review||false)===(data.after_transcription_review||false)&&JSON.parse(existing.operation).fingerprint===record.sha256&&JSON.stringify(JSON.parse(existing.operation).profile)===JSON.stringify(transcriber?.profile)&&(data.kind!=='transcribe'||JSON.stringify(JSON.parse(existing.operation).recognition_document)===JSON.stringify(recognitionSnapshot(libraryStore.get(data.key).document,owner.binding)))&&(!data.saveResult||publishResult(existing))&&(data.kind!=='align'||sourceSignature(JSON.parse(existing.operation).document)===sourceSignature(libraryStore.get(data.key).document)))return describe(existing);if(['queued','running'].includes(existing.state))throw fail('旧原声仍有进行中的转写，请先核对原任务',409);}
    const extension=TYPES[record.type];if(!extension)throw fail('此原声格式暂不支持转写，请转换为 MP3/WAV/MP4 后导入',409);
    operation=JSON.stringify({operation_id:data.operation_id,filename:'source.'+extension,size:record.size,fingerprint:record.sha256,last_modified:0,language:'',profile:transcriber?.profile,...(data.kind==='align'?{document:processingSnapshot(libraryStore.get(data.key).document)}:{recognition_document:recognitionSnapshot(libraryStore.get(data.key).document,owner.binding)}),...(data.kind==='transcribe'&&data.after_transcription_review?{after_transcription_review:data.after_transcription_review}:data.kind==='transcribe'&&!data.saveResult&&data.after_transcription_review===undefined&&reviewProvider?{review:{provider:reviewProvider,model:reviewModel}}:{})});
@@ -423,24 +502,44 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   }
   if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);if(mediaStore.owner(data.key).binding!==owner.binding)throw fail('原项目来源已变化',409);
   const insert=()=>{const now=Date.now();db.prepare('INSERT INTO jobs (id,document_key,binding,source,kind,state,request,operation,created,updated,ingestion_id,engine) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(data.operation_id,data.key,owner.binding,owner.source,data.kind,'queued',request,operation,now,now,['transcribe','align','download_transcribe'].includes(data.kind)?data.operation_id.replaceAll('-',''):null,'direct-v1');};
-  if(operation&&data.kind!=='captions')await mediaStore.exclusive(async()=>{if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);const current=await mediaStore.read(data.key,owner.binding);if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);if((current?.sha256||null)!==JSON.parse(operation).fingerprint)throw fail('原声已变化，请重新确认',409);requireMissingTranscript(data.kind,libraryStore.get(data.key).document);insert();});else insert();
+  if(staged){staged.push(insert);return {id:data.operation_id,binding:owner.binding};}
+  if(operation&&data.kind!=='captions')await mediaStore.exclusive(async()=>{
+   if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);
+   const current=await mediaStore.read(data.key,owner.binding);
+   if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);
+   if((current?.sha256||null)!==JSON.parse(operation).fingerprint)throw fail('原声已变化，请重新确认',409);
+   requireMissingTranscript(data.kind,libraryStore.get(data.key).document);
+   checkSlots(1);insert();
+  });else{checkSlots(1);insert();}
   const receipt=describe(row(data.operation_id));emit(data.key);pump();return receipt;
  }
- function create(data,internal=false){pendingAdmissions++;const next=creation.then(()=>createOne(data,internal));creation=next.catch(()=>{});return next.finally(()=>{pendingAdmissions--;});}
- async function acquire(data){
+ function admit(prepare){pendingAdmissions++;const next=creation.then(prepare);creation=next.catch(()=>{});return next.finally(()=>{pendingAdmissions--;});}
+ function create(data,internal=false){return admit(()=>createOne(data,internal));}
+ function acquire(data){return admit(async()=>{
   if(data?.protocolVersion!==1||data.consent!==true)throw fail('来源请求无效');
   const admission={...data,automatic:true};
   const current=libraryStore.get(data.key);
   const {after_transcription_review,...downloadRequest}=admission;
   if(after_transcription_review!==undefined&&![false,'codex','kimi','claude'].includes(after_transcription_review))throw fail('转录后精校选项无效');
-  const download=create({...downloadRequest,kind:'download'},true);
-  const captions=current?.document.segments.length?Promise.resolve(null):create({...admission,
-   operation_id:randomUUID(),kind:'captions'},true);
-  const results=await Promise.allSettled([download,captions]);
-  const error=results.find(result=>result.status==='rejected');
-  if(error)throw error.reason;
-  return results.map(result=>result.value).filter(Boolean);
- }
+  // Validate both requests first. Never launch a download on a rejected
+  // caption request, and never keep a SQLite transaction across an await.
+  const staged=[];
+  const jobs=[await createOne({...downloadRequest,kind:'download'},true,staged)];
+  if(!current?.document.segments.length)jobs.push(await createOne({...admission,
+   operation_id:randomUUID(),kind:'captions'},true,staged));
+  if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);
+  const owner=mediaStore.owner(data.key);
+  if(jobs.some(job=>job.binding!==owner.binding))throw fail('原项目来源已变化',409);
+  checkSlots(staged.length);
+  if(staged.length){
+   db.exec('BEGIN IMMEDIATE');
+   try{for(const insert of staged)insert();db.exec('COMMIT');}
+   catch(error){db.exec('ROLLBACK');throw error;}
+  }
+  const result=jobs.map(job=>describe(row(job.id)));
+  if(staged.length){emit(data.key);pump();}
+  return result;
+ });}
  async function get(id){const alias=db.prepare('SELECT * FROM job_receipts WHERE id=?').get(id);return alias?{...describe(row(alias.job_id)),requestedOperationId:id}:describe(row(id));}
  async function list(key){if(typeof key!=='string'||key.length>1000)throw fail('项目标识无效');const binding=mediaStore.owner(key).binding;return db.prepare('SELECT * FROM jobs WHERE binding=? ORDER BY created DESC LIMIT 20').all(binding).map(describe);}
  async function action(id,action,data={}){
@@ -449,10 +548,22 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   if(action==='cancel'){
    if(!['queued','running','interrupted'].includes(value.state))throw fail('此任务不能取消',409);
    update(id,'cancelled');
-   for(const active of lanes.values())if(active.id===id)active.controller.abort();
+   const attempt=attempts.get(id);
+   if(attempt){
+    attempt.cancelled=true;
+    attempt.controller.abort();
+    if(!attempt.lane){attempts.delete(id);pump();}
+   }
+   if((value.kind==='download'||combined(value.kind))&&libraryStore.get(value.document_key)?.document?.podcast_source?.media_url&&
+      !db.prepare("SELECT 1 FROM jobs WHERE binding=? AND kind IN ('download','download_transcribe') AND state IN ('running','queued')").get(value.binding)){
+    const cancelled=describe(row(id));
+    await mediaStore.discardDownload(value.binding).catch(()=>process.emitWarning('原声断点清理未完成'));
+    return cancelled;
+   }
   }else if(action==='retry'){
    if(!['failed','interrupted','cancelled','language_required'].includes(value.state)&&!(value.kind==='download'&&value.state==='ready'))throw fail('请查看原任务状态',409);
    requireMissingTranscript(value.kind,libraryStore.get(value.document_key).document);
+   checkSlots(1);
    if(value.kind==='captions'){
     const operation=JSON.parse(value.operation);
     if(data.language!==undefined){
@@ -470,6 +581,8 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
     const media=await mediaStore.read(value.document_key,value.binding);if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);if((media?.sha256||null)!==JSON.parse(value.operation).fingerprint)throw fail('原声已经替换，请为当前原声明确创建新转写',409);
     const status=await (value.kind==='align'?transcriber?.alignmentStatus():transcriber?.status());if(!status?.available)throw fail(status?.message||'本地转录未就绪',503);
     if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);
+    if(row(id).state!==value.state)throw fail('请查看原任务状态',409);
+    checkSlots(1);
     const operation={...JSON.parse(value.operation),profile:transcriber.profile};
     if(value.engine==='direct-v1'&&JSON.stringify(JSON.parse(value.operation).profile)!==JSON.stringify(transcriber.profile))throw fail('模型配置已变化，请创建新任务',409);
     db.prepare("UPDATE jobs SET operation=?,engine='direct-v1',ingestion_id=? WHERE id=?").run(JSON.stringify(operation),id.replaceAll('-',''),id);
@@ -495,7 +608,15 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   const document={...raw,...Coconut.validate(raw)};owned(value);
   return {job:describe(value),ingestion:{id:value.ingestion_id,state:'ready',transcript:{document}}};
  }
- function shutdown(){return shutdownPromise??=(async()=>{closing=true;for(const active of lanes.values())active.controller.abort();await creation;await Promise.all([...lanes.values()].map(active=>active.promise));await Promise.allSettled(handoffs.values());db.prepare("UPDATE jobs SET state='interrupted' WHERE state IN ('running','queued')").run();db.close();})();}
+ function shutdown(){return shutdownPromise??=(async()=>{
+  closing=true;
+  const active=[...attempts.values()];
+  for(const attempt of active)attempt.controller.abort();
+  await creation;await Promise.all(active.map(attempt=>attempt.promise));
+  attempts.clear();
+  await Promise.allSettled(handoffs.values());
+  db.prepare("UPDATE jobs SET state='interrupted' WHERE state IN ('running','queued')").run();db.close();
+ })();}
  function activity(){return {active:pendingAdmissions+db.prepare("SELECT count(*) AS count FROM jobs WHERE state IN ('running','queued')").get().count};}
  function pauseAdmission(id){if(admissionOwner!==null&&admissionOwner!==id)return false;admissionOwner=id;return true;}
  function resumeAdmission(id){if(admissionOwner===id)admissionOwner=null;}
@@ -504,6 +625,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   const current=libraryStore.get(task.document_key);
   if(!current?.deleted&&current?.document?.source_workflow_job===task.id){
    if(task.state==='interrupted')db.prepare("UPDATE jobs SET state='ready',document_revision=? WHERE id=?").run(current.token.revision,task.id);
+   submitSavedReview(task);
    await prepareReading(current.document);
   }
  }

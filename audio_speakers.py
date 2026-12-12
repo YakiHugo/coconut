@@ -485,17 +485,17 @@ def _acoustic_windows(audio, directory, segmentation, embedding, check, progress
 
 
 def diarize_recording(audio, directory, segmentation, embedding, *, expected_speakers=None,
-                      check=lambda: None, progress=lambda index, total: None):
+                      check=lambda: None, progress=lambda index, total: None, audio_files=None):
     """Detect local activity, embed clean voice once, then cluster the recording."""
     import json
     from pathlib import Path
-    from audio_pipeline import SAMPLE_RATE, _digest, _file_digest
+    from audio_pipeline import AudioFiles, SAMPLE_RATE, _digest, _file_digest
     from transcript import save_document
 
     check()
     models = [Path(segmentation), Path(embedding)]
     identity = {'version':'recording-powerset-v4', 'models':[_file_digest(p) for p in models],
-                'pcm_sha256':_file_digest(audio)}
+                'pcm_sha256':(audio_files or AudioFiles()).digest(audio)}
     directory = Path(directory) / _digest(identity)
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / ('groups-' + _digest({'expected':expected_speakers, 'grouping':3}) + '.json')

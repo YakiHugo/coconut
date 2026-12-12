@@ -39,12 +39,6 @@ def source_fingerprint(document):
  value={'language':document.get('language'),'source_url':document.get('source_url'),'segments':document['segments']}
  return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
-def _digest(path):
- h=hashlib.sha256()
- with Path(path).open('rb') as f:
-  for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
- return h.hexdigest()
-
 def _speaker(cue):return cue.get('speaker_id') or cue.get('speaker') or None
 
 def _lexical(text):return ''.join(c for c in text if c.isalnum())
@@ -135,21 +129,32 @@ def build_acoustic_evidence(document,audio_path,work_dir):
  Uses existing PyAV standardization and installed faster-whisper Silero weights;
  never downloads. Caller can pass the already normalized 16k mono PCM16 WAV.
  """
- import numpy as np
- from audio_vad import energy_windows, speech_evidence
- from audio_pipeline import prepare_audio
+ from audio_pipeline import AudioFiles, _directory, prepare_audio
+ from audio_vad import speech_evidence
  started=time.monotonic();directory=Path(work_dir).resolve();directory.mkdir(parents=True,exist_ok=True)
- audio_path=Path(audio_path).resolve();audio_hash=_digest(audio_path)
- normalize_dir=directory/('audio-'+audio_hash[:16]);normalize_dir.mkdir(exist_ok=True)
- wav=Path(prepare_audio(audio_path,normalize_dir))
- vad=speech_evidence(wav,audio_path,normalize_dir)
+ files=AudioFiles();audio_path=Path(audio_path).resolve();audio_hash=files.digest(audio_path)
+ with _directory(directory/('audio-'+audio_hash[:16])) as normalize_dir:
+  wav=Path(prepare_audio(audio_path,normalize_dir,audio_files=files))
+  vad=speech_evidence(wav,audio_path,normalize_dir,audio_files=files)
+  identity={'schema_version':1,'source_fingerprint':source_fingerprint(document),'audio_sha256':audio_hash,
+            'vad_evidence':vad['identity'],'evidence_version':'vad-energy-gaps-v2'}
+  cache=directory/'acoustic-evidence.json'
+  saved=json.loads(cache.read_text()) if cache.exists() else {}
+  changed=saved.get('identity')!=identity
+  if changed:
+   saved=_measure_acoustic_evidence(document,wav,vad,identity,started)
+  retained=str(files.retained_path(wav))
+  if changed or saved.get('normalized_audio')!=retained:
+   saved['normalized_audio']=retained
+   from transcript import save_document
+   save_document(saved,cache)
+  files.release_pcm()
+  return saved
+
+def _measure_acoustic_evidence(document,wav,vad,identity,started):
+ import numpy as np
+ from audio_vad import energy_windows
  frames=vad['identity']['frames']
- identity={'schema_version':1,'source_fingerprint':source_fingerprint(document),'audio_sha256':audio_hash,
-           'vad_evidence':vad['identity'],'evidence_version':'vad-energy-gaps-v2'}
- cache=directory/'acoustic-evidence.json'
- if cache.exists():
-  saved=json.loads(cache.read_text())
-  if saved.get('identity')==identity:return saved
  spans=[(start/16000,end/16000) for start,end in vad['speech_frames']];starts=[a for a,b in spans]
  energy=energy_windows(wav);n=len(energy)
  def measure(a,b):
@@ -178,9 +183,7 @@ def build_acoustic_evidence(document,audio_path,work_dir):
   lw,rw=words[l['id']],words[r['id']]
   a=lw[-1]['end'] if lw else l['end'];b=rw[0]['start'] if rw else r['start']
   edges.append({'left_cue_id':l['id'],'right_cue_id':r['id'],'kind':'cue','word_clocks_bound':bool(lw and rw),**measure(a,b)})
- result={'version':1,'identity':identity,'normalized_audio':str(wav),'duration_seconds':frames/16000,'vad_speech_regions':len(spans),'speech_intervals':spans,'gaps':gaps,'cue_gaps':edges,'unbound_word_cue_ids':unbound,'seconds':time.monotonic()-started,'warning':'VAD and energy validate acoustic quiet only, never a semantic sentence boundary.'}
- from transcript import save_document
- save_document(result,cache);return result
+ return {'version':1,'identity':identity,'duration_seconds':frames/16000,'vad_speech_regions':len(spans),'speech_intervals':spans,'gaps':gaps,'cue_gaps':edges,'unbound_word_cue_ids':unbound,'seconds':time.monotonic()-started,'warning':'VAD and energy validate acoustic quiet only, never a semantic sentence boundary.'}
 
 def plan_boundaries(document,*,acoustic_evidence=None,punctuation_candidates=None,reading_cleanup=None):
  """Return additive reading marks, punctuation masks, paragraph hints and issues."""
