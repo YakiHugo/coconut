@@ -320,3 +320,31 @@ test('aborting or losing a resumed stream while chapters are pending releases th
   assert.equal(consumed,false);
  }
 });
+
+test('publisher SRT aliases interoperate without accepting other formats or malformed timestamps',async()=>{
+ const feedUrl='https://publisher.example.org/feed.xml';
+ const valid='1\n00:00:01,000 --> 00:00:03,000\nAuthored cue';
+ async function importTrack(declared,served,body=valid){
+  const rss='<rss xmlns:p="https://podcastindex.org/namespace/1.0"><channel><language>en</language>'+
+   '<item><guid>authored</guid><title>Episode</title><p:transcript url="https://captions.example.org/file" type="'+declared+'"/></item></channel></rss>';
+  const {request}=fakeTransport([{headers:{'content-type':'application/rss+xml'},body:rss},
+   {headers:{'content-type':served+'; charset=utf-8'},body}]);
+  const sources=createPodcastSources({fetchResource:createPublicFetcher({lookup,request})});
+  const feed=await sources.discover({url:feedUrl});
+  return sources.importEpisode({feedUrl,episodeId:feed.episodes[0].id});
+ }
+ const aliases=['application/srt','application/x-subrip','text/srt'];
+ for(const declared of aliases)for(const served of aliases){
+  const result=await importTrack(declared,served);
+  assert.equal(result.status,'ready');
+  assert.equal(result.document.segments[0].start,1);
+  assert.equal(result.document.segments[0].text,'Authored cue');
+ }
+ for(const other of ['text/html','text/vtt','application/json','audio/mpeg']){
+  await assert.rejects(importTrack('application/srt',other),{code:'SOURCE_TYPE'});
+ }
+ for(const declared of ['text/vtt','application/json']){
+  await assert.rejects(importTrack(declared,'application/x-subrip'),{code:'SOURCE_TYPE'});
+ }
+ await assert.rejects(importTrack('text/srt','application/srt','1\ninvalid --> 00:00:04,000\nBad cue'),/时间格式/);
+});
