@@ -32,7 +32,7 @@ function textMatches(root:HTMLElement,pattern:RegExp) {
 
 export function useTranscriptSearch(
     host:RefObject<HTMLDivElement|null>,query:string,displayText:(text:string)=>string,
-    enabled:boolean,content:unknown,mode:string,projection:unknown,review:unknown
+    enabled:boolean,content:unknown,mode:string,projection:unknown,review:unknown,preferredCue?:string
 ) {
     const pattern=useMemo(()=>literalSearch(displayText(query)),[displayText,query]);
     const [result,setResult]=useState<{matches:Range[];index:number}|null>(null);
@@ -40,13 +40,16 @@ export function useTranscriptSearch(
         const root=host.current;
         if(!enabled||!pattern||!root){setResult(null);return;}
         const matches=textMatches(root,pattern);
-        setResult({matches,index:0});
+        const index=preferredCue?matches.findIndex(range=>
+            range.startContainer.parentElement?.closest<HTMLElement>('[data-cue-id]')?.dataset.cueId===preferredCue
+        ):0;
+        setResult({matches,index:Math.max(0,index)});
         if(!supportsTextHighlight())return;
         const highlight=new Highlight();
         for(const range of matches)highlight.add(range);
         CSS.highlights.set('coconut-search',highlight);
         return()=>{CSS.highlights.delete('coconut-search');};
-    },[host,pattern,enabled,content,mode,projection,review]);
+    },[host,pattern,enabled,content,mode,projection,review,preferredCue]);
     const active=result?.matches[result.index];
     useEffect(()=>{
         if(!active||!enabled)return;

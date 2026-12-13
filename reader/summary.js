@@ -109,7 +109,14 @@
  function final(p,job,value){return {...value,question:QUESTION,purpose:'summary',...(job.model?{requested_model:job.model}:{}),provider:job.provider==='codex'?'chatgpt_subscription':'claude_subscription',input_snapshot:{version:1,segments:p.source},summary_process:{version:1,batches:p.chunks.length,requests:p.requests,citation_basis:p.chunks.length>1?'batch_sources':'direct'}};}
  function notice(p,job,saved=true){
   const completed=job?.results.length||0,remaining=p.requests-completed;
-  return `整篇 ${p.segments.toLocaleString('en-US')} 段、${p.characters.toLocaleString('en-US')} 字符；${p.chunks.length} 个原文批次${p.chunks.length>1?' + 1 次汇总':''}，${completed?`${saved?'已保存':'当前页暂存'} ${completed} 批，本次继续 ${remaining} 次`:`共 ${p.requests} 次`}模型请求。原文分批发送给所选提供商${p.chunks.length>1?'，汇总时另发送全部分批笔记及其引用':''}；不发送阅读笔记、音视频或筛选外的其他文档。会使用订阅额度，具体 token 和剩余额度未知；Coconut 不主动购买额度或切换 API，但无法核验提供商计费，请求可能消耗已启用的额外付费额度。每批先保存才继续，每轮确认最多 65 次请求，手动重试另计；中断后需再次确认，最后汇总完成前不产生整篇摘要。`;
+  const batched=p.chunks.length>1;
+  const count=completed?`${saved?'已保存':'当前页暂存'} ${completed} 批，本次继续 ${remaining} 次`:`共 ${p.requests} 次`;
+  return [
+   `整篇 ${p.segments.toLocaleString('en-US')} 段、${p.characters.toLocaleString('en-US')} 字符，${count}模型请求。`,
+   `向所选提供商发送${batched?`${p.chunks.length} 批原文，另发一次全部分批笔记与引用用于汇总`:'本篇原文'}。不发送阅读笔记、音视频或其他文档。`,
+   '使用订阅额度，可能消耗已启用的额外付费额度。具体 token 和剩余额度未知。Coconut 无法核验计费，不会主动购买额度或切换 API。',
+   `${batched?'逐批保存，汇总后生成整篇摘要。每次确认最多 '+(LIMITS.chunks+1)+' 次请求。':''}中断后需再次确认，手动重试另计。`,
+  ].join('\n');
  }
  const api={LIMITS,QUESTION,model,plan,current,create,clean,cleanFinal,request,accept,notice};
  if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.CoconutSummary=api;

@@ -67,6 +67,19 @@ test('overlaps are complete and merged source ranges remain exact through case-f
  assert.deepEqual(C.searchDocument(single,'̇').byCue.get('a').text,[{start:7,end:9}]);
 });
 
+test('individual occurrences, preview cues and highlighted cues are distinct counts',()=>{
+ const d=doc([cue('first','banana banana',67),cue('next','ana',68)]);
+ const all=C.searchDocument(d,'ana','text');
+ assert.equal(all.occurrences,5);
+ assert.deepEqual([...all.previews.values()].map(hit=>[hit.id,hit.time]),[['first',67],['next',68]]);
+ const joined=C.searchDocument(d,'banana ana','text');
+ assert.equal(joined.occurrences,1);
+ assert.equal(joined.byCue.size,2);
+ assert.equal(joined.previews.get('text:first').time,67);
+ assert.equal(C.searchDocument(d,'not present','text').occurrences,0);
+ assert.equal(C.searchDocument(d,'','text').occurrences,0);
+});
+
 test('notes/speakers stay separate and metadata filters intersect real contributing cues without rebuilding',()=>{
  const d=doc([cue('a','first word',0,{speaker:'A'}),cue('b','second word',1,{speaker:'A',saved_excerpt:true})],{notes:{a:'private note',b:'   '}});
  const result=C.searchDocument(d,'word second');assert.deepEqual(matching(d,'word second'),['a','b']);

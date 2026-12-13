@@ -252,7 +252,9 @@ try {
  await page.setViewportSize({width:390,height:844});
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Mobile reading cannot overflow horizontally');
  await page.locator('.rw-passages').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(output,'transcript-mobile.png')});
- await page.reload();await page.getByRole('button',{name:'继续阅读',exact:true}).click();await expect(page.locator('.rw-mode-tabs [aria-selected=true]')).toHaveAttribute('data-mode','passages');
+ await page.reload();
+ await expect(page.locator('.rw-mode-tabs [aria-selected=true]')).toHaveAttribute('data-mode','passages');
+ await expect(page.getByRole('button',{name:'继续阅读',exact:true})).toHaveCount(0);
  assert.equal((await saved()).segments.length,120);assert.deepEqual(errors,[]);
  // A citation switches to the full transcript, keeping the restored owned player alive. Clicking it again must relocate after manual scrolling.
  await page.setViewportSize({width:1360,height:900});
@@ -572,10 +574,10 @@ try {
   ]};
  await request('/api/v1/library/commit',{protocolVersion:1,epoch:library.epoch,action:'put',key:publisher.key,receiptKey:'publisher-clock-seed',expected:null,document:publisher});
  await page.reload();await page.getByRole('button',{name:/^我的内容/}).click();await page.locator('.library-page li > button').filter({hasText:publisher.title}).click();
- await page.getByRole('button',{name:'来源与整理',exact:true}).click();
+ await page.getByRole('button',{name:'本篇工具',exact:true}).click();
  await page.getByRole('button',{name:'载入原声（最多 200 MiB）',exact:true}).click();
  await expect.poll(()=>audio.evaluate(player=>player.duration)).toBe(260);
- await page.getByRole('button',{name:'关闭来源与整理',exact:true}).click();
+ await page.getByRole('button',{name:'关闭本篇工具',exact:true}).click();
  await openOriginal(page);
  for(const [id, start, beyond] of [['gap',1.1,2.3],['publisher-time',4,4.75]]){
   await audio.evaluate(player=>{window.publisherSeek=null;player.addEventListener('seeking',()=>{window.publisherSeek=player.currentTime;},{once:true});});

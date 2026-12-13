@@ -15,8 +15,8 @@ try{
  const library=await request('/api/v1/library');await request('/api/v1/library/commit',{protocolVersion:1,epoch:library.epoch,key:fixture.key,action:'put',receiptKey:'review-seed',expected:null,document:fixture});
  browser=await chromium.launch({headless:true,...(process.env.COCONUT_CHROMIUM_EXECUTABLE?{executablePath:process.env.COCONUT_CHROMIUM_EXECUTABLE}:{})});const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=[];
  page.on('pageerror',error=>errors.push(error.message));await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
- await page.goto(origin+'/#read/'+fixture.key);await page.getByRole('button',{name:'来源与整理',exact:true}).click();await page.getByRole('button',{name:'文字整理',exact:true}).click();await expect(page.locator('[aria-label="AI 精校"]')).toBeVisible();
- await page.getByRole('radio',{name:'Kimi CLI'}).check();await page.getByRole('button',{name:'开始精校',exact:true}).click();await expect.poll(()=>started).toBe(true);await page.getByRole('button',{name:'关闭来源与整理',exact:true}).click();
+ await page.goto(origin+'/#read/'+fixture.key);await page.getByRole('button',{name:'本篇工具',exact:true}).click();await page.getByRole('button',{name:'文字整理',exact:true}).click();await expect(page.locator('[aria-label="AI 精校"]')).toBeVisible();
+ await page.getByRole('radio',{name:'Kimi CLI'}).check();await page.getByRole('button',{name:'开始精校',exact:true}).click();await expect.poll(()=>started).toBe(true);await page.getByRole('button',{name:'关闭本篇工具',exact:true}).click();
  await openOriginal(page);
  await page.locator('[data-source-id="a"]').evaluate(node=>{const range=document.createRange();range.setStart(node.firstChild,0);range.setEnd(node.firstChild,2);getSelection().removeAllRanges();getSelection().addRange(range);node.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));});
  await page.getByRole('button',{name:'保存精确摘录',exact:true}).click();
@@ -40,7 +40,7 @@ try{
  await expect(page.getByRole('heading',{name:'参加人数',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'章节',exact:true}).click();
  await expect(page.getByRole('navigation',{name:'章节目录'}).getByRole('button',{name:'参加人数',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'关闭来源与整理',exact:true}).click();
+ await page.getByRole('button',{name:'关闭本篇工具',exact:true}).click();
  await page.getByRole('button',{name:'查看基础稿',exact:true}).click();
  await expect(page.locator('[data-source-id="a"]')).toHaveText('刘源来了。');
  await page.getByRole('button',{name:'查看精校稿',exact:true}).click();

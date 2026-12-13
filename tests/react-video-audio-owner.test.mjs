@@ -28,7 +28,7 @@ test('duplicate local-file confirmation also saves bytes and never silently repl
  const h=await mount({local:true});try{
   await wait(()=>h.w.document.querySelector('[data-reader]'));const key=h.store.getSnapshot().activeKey;h.store.navigate('discover');await wait(()=>h.w.document.querySelector('input[type=file]'));
   const input=h.w.document.querySelector('input[type=file]');h.w.document.querySelector('[aria-label="打开音频或视频文件"]').click();Object.defineProperty(input,'files',{value:[h.file],configurable:true});input.dispatchEvent(new h.w.Event('change',{bubbles:true}));
-  await wait(()=>h.w.document.querySelector('[aria-label="核对原声项目"]'));[...h.w.document.querySelectorAll('button')].find(b=>b.textContent.startsWith('关联到 ')).click();await wait(()=>h.w.document.querySelector('[data-reader]'));
+  await wait(()=>h.w.document.querySelector('[aria-label="核对原声项目"]'));[...h.w.document.querySelectorAll('button')].find(b=>b.textContent==='关联到已有项目').click();await wait(()=>h.w.document.querySelector('[data-reader]'));
   assert.equal(h.store.getSnapshot().documents.length,1);assert.equal(h.store.getSnapshot().activeKey,key);assert.equal(h.posts(),2);assert.match(h.store.getMedia(key).identity,/source-media-sha256/);
  }finally{await h.close();}
 });

@@ -59,7 +59,10 @@
 
 .document-card-cover svg { width: 28px; height: 28px; justify-self: center; }
 
-@media (max-width: 560px) {
+@media (min-width: 761px) and (max-width: 920px) {
+    .document-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 760px) {
     .document-grid { grid-template-columns: 1fr; }
     .react-app .document-card { min-height: 68px; grid-template-columns: 90px minmax(0,1fr); grid-template-rows: 1fr; }
     .document-card-cover { grid-column: 1; aspect-ratio: auto; padding: 8px; }

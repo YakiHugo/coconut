@@ -1,0 +1,115 @@
+.react-ai-panel, .ai-background-tasks h3 {
+    scroll-margin-block-start: calc(var(--app-header-height, 0px) + 12px);
+}
+
+.react-app .react-ai-panel .ai-workspace :is(h2,.ai-background-tasks h3):focus-visible {
+    outline: none;
+    text-decoration: underline;
+    text-underline-offset: .25em;
+}
+
+.react-app .rw-dialog:has(> .summary-confirmation) {
+    width: min(610px, calc(100vw - 28px));
+    font-size: 14px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+}
+
+.summary-confirmation {
+    display: grid;
+    gap: 16px;
+}
+
+.summary-settings {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+}
+
+.summary-settings fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.summary-settings legend {
+    padding: 0;
+    margin-bottom: 4px;
+}
+
+.summary-settings fieldset:last-child { grid-column: 1 / -1; }
+.summary-settings fieldset label, .summary-consent {
+    display: flex;
+    align-items: center;
+    min-height: 38px;
+    cursor: pointer;
+}
+
+.summary-settings input[type=radio] {
+    margin: 0 6px 0 0;
+    width: 16px;
+    height: 16px;
+}
+
+.summary-model { display: grid; gap: 4px; min-width: 0; }
+.summary-model input { width: 100%; padding: 8px 10px; }
+.summary-readiness, .summary-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    align-items: center;
+}
+.summary-readiness p { flex: 1 1 220px; }
+.summary-confirmation p { margin: 0; font-size: 13px; }
+.summary-confirmation .summary-scope {
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    color: var(--muted);
+    background: var(--reading-raised);
+}
+.summary-scope p:first-child { font-weight: 600; color: var(--text); }
+.summary-confirmation .summary-consent { align-items: start; min-height: 0; }
+.summary-confirmation .summary-consent input { margin-top: .2em; }
+.summary-actions { justify-content: end; }
+
+.react-app .rw-dialog:has(> .summary-confirmation) button,
+.react-app .rw-summary-heading button {
+    min-height: 38px;
+    padding: 8px 12px;
+    font-size: 13px;
+    border-radius: 8px;
+}
+
+.react-app :is(.rw-summary-heading,.summary-actions) button.summary-generate {
+    background: var(--home-action);
+    color: var(--home-action-text);
+    border: 0;
+}
+.react-app :is(.rw-summary-heading,.summary-actions) button.summary-generate:enabled:hover {
+    background: color-mix(in srgb, var(--home-action), var(--text) 24%);
+}
+.react-app :is(.rw-summary-heading,.summary-actions) button.summary-generate:enabled:active {
+    background: var(--text);
+}
+.react-app .rw-dialog:has(> .summary-confirmation) :is(button,input):focus-visible,
+.react-app .rw-summary-heading button:focus-visible {
+    outline: none;
+    box-shadow: inset 0 -2px currentColor;
+}
+.summary-confirmation label:has(:is([type=radio],[type=checkbox]):focus-visible) {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+@media(max-width:560px) {
+    .summary-settings { grid-template-columns: minmax(0,1fr); gap: 10px; }
+    .summary-confirmation { gap: 12px; }
+    .summary-model input { font-size: 16px; }
+}

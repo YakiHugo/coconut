@@ -1,0 +1,218 @@
+.discover-hero .local-import-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: -14px;
+    min-height: 40px;
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 9px;
+    font-size: 14px;
+    font-weight: 550;
+    color: var(--accent);
+}
+.local-import-trigger svg { width: 18px; height: 18px; }
+.discover-hero .local-import-trigger:is(:hover,:focus-visible) { background: var(--home-field); }
+.discover-hero .local-import-trigger:active { background: var(--home-active); }
+
+.react-app .rw-dialog:has(.local-import-dialog,.transcription-confirmation) {
+    width: min(540px, calc(100vw - 24px));
+    max-height: calc(100dvh - 24px);
+    padding: clamp(16px,4vw,26px);
+    border-radius: 16px;
+    font-size: 14px;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+.react-app .rw-dialog:has(.import-match,.transcription-confirmation) {
+    width: min(420px, calc(100vw - 32px));
+    padding: 20px 22px 22px;
+}
+.react-app .rw-dialog:has(.local-import-dialog,.transcription-confirmation) .rw-dialog-heading button {
+    border: 0;
+    display: grid;
+    place-items: center;
+    min-width: 40px;
+    min-height: 40px;
+    margin: -6px -8px -6px 0;
+    padding: 0;
+    border-radius: 10px;
+    color: var(--muted);
+}
+.react-app .rw-dialog:has(.local-import-dialog,.transcription-confirmation) .rw-dialog-heading button:is(:hover,:focus-visible) {
+    background: var(--home-active);
+    color: var(--text);
+}
+.local-import-dialog .import-modes {
+    display: flex;
+    padding: 4px;
+    gap: 3px;
+    border-radius: 11px;
+    background: var(--reading-raised);
+    margin-bottom: 20px;
+}
+.react-app .local-import-dialog button {
+    font-size: 14px;
+    line-height: 1.45;
+    min-height: 40px;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+.local-import-dialog .import-modes button {
+    flex: 1;
+    padding-inline: 3px;
+    font-size: 13px;
+    color: var(--muted);
+    border: 0;
+}
+.local-import-dialog .import-modes [aria-pressed=true] {
+    font-weight: 600;
+    background: var(--home-field);
+    color: var(--text);
+}
+.react-app .local-import-dialog button:not(:disabled):is(:hover,:active) {
+    background: var(--reading-selected);
+    color: var(--accent);
+}
+.react-app .local-import-dialog .import-primary {
+    background: var(--home-action);
+    border-color: var(--home-action);
+    color: var(--home-action-text);
+    font-weight: 550;
+}
+.react-app .local-import-dialog .import-primary:not(:disabled):is(:hover,:active,:focus-visible) {
+    background: var(--home-action);
+    color: var(--home-action-text);
+}
+.react-app .local-import-dialog .import-primary:hover { filter: brightness(1.08); }
+.react-app .local-import-dialog .import-secondary {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+}
+.react-app .local-import-dialog button:not(:disabled):active { filter: brightness(.9); }
+.react-app .local-import-trigger:focus-visible,
+.react-app .rw-dialog:has(.local-import-dialog,.transcription-confirmation) :is(button,input,textarea,pre):focus-visible {
+    outline: none;
+    box-shadow: inset 0 -2px currentColor;
+}
+.react-app .local-import-dialog label:has(input:focus-visible) {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.local-import-dialog p { margin: 0; line-height: 1.65; }
+.local-import-dialog :is(p:empty,.import-actions:empty) { display: none; }
+.local-import-dialog .import-hint,.local-import-dialog .import-media p { color: var(--muted); font-size: 13px; }
+.react-app .local-import-dialog [role=alert] { color: var(--danger); }
+.local-import-dialog .import-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.import-match, .transcription-confirmation {
+    display: grid;
+    gap: 8px;
+    font-size: 14px;
+    color: var(--text);
+    line-height: 1.6;
+}
+.import-match strong, .transcription-confirmation strong {
+    font-weight: 550;
+    font-size: 16px;
+}
+.import-match p, .react-app .transcription-confirmation p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.65;
+}
+.import-match fieldset { margin: 6px 0; padding: 0; border: 0; min-width: 0; }
+.import-match legend { font-size: 13px; color: var(--muted); padding: 0; }
+.react-app .import-match label {
+    display: flex;
+    align-items: center;
+    padding: 8px;
+    gap: 10px;
+    margin: 6px 0 0;
+    border-radius: 8px;
+    font-size: 14px;
+    cursor: pointer;
+}
+.import-match label:has(:checked) { background: var(--home-active); }
+.import-match input { margin: 0; flex-shrink: 0; width: 16px; height: 16px; }
+.import-match small { display: block; color: var(--muted); }
+.local-import-dialog .import-match .import-actions {
+    margin-top: 12px;
+    gap: 6px 10px;
+    align-items: center;
+}
+.local-import-dialog .import-match .import-primary { padding-inline: 16px; }
+@media(max-width: 354px) {
+    .react-app .rw-dialog:has(.import-match,.transcription-confirmation) { padding-inline: 16px; }
+    .local-import-dialog .import-match .import-actions { gap: 4px; }
+    .react-app .local-import-dialog .import-match .import-actions button { padding-inline: 9px; }
+}
+.local-import-dialog .import-media,
+.local-import-dialog .import-media section,
+.local-import-dialog .subtitle-recovery,
+.local-import-dialog .subtitle-recovery fieldset {
+    display: grid;
+    grid-template-columns: minmax(0,1fr);
+    justify-items: start;
+    gap: 14px;
+    min-width: 0;
+}
+.local-import-dialog .import-media { justify-items: center; text-align: center; padding: 14px 0; }
+.local-import-dialog .import-media .import-actions { justify-content: center; }
+.local-import-dialog .import-media[data-phase=failed] { justify-items: start; text-align: left; padding-block: 0; }
+.local-import-dialog .import-media[data-phase=failed] .import-actions { justify-content: start; }
+.local-import-dialog .import-media progress { accent-color: var(--accent); }
+.local-import-dialog .subtitle-recovery fieldset { margin: 0; padding: 0; border: 0; width: 100%; }
+.local-import-dialog .subtitle-recovery label {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.65;
+    width: 100%;
+}
+.local-import-dialog .subtitle-recovery label:has(input[type=checkbox]) {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+}
+.local-import-dialog .subtitle-recovery :is(textarea,input:not([type=checkbox])) {
+    width: 100%;
+    max-width: 100%;
+    font-size: 16px;
+    border-radius: 8px;
+    background: var(--home-field);
+    resize: vertical;
+}
+.local-import-dialog .subtitle-recovery ol { width: 100%; margin: 0; padding: 0; list-style: none; }
+.local-import-dialog .subtitle-recovery li {
+    display: grid;
+    grid-template-columns: minmax(0,1fr);
+    gap: 10px;
+    justify-items: start;
+    padding-block: 6px;
+}
+.local-import-dialog .subtitle-recovery li + li { margin-top: 20px; }
+.local-import-dialog .subtitle-recovery h3 { margin: 0; font-size: 16px; }
+.local-import-dialog .subtitle-recovery .rw-choice { width: 100%; justify-content: space-between; }
+.local-import-dialog .subtitle-recovery .rw-choice-options { max-width: 100%; }
+.subtitle-recovery .subtitle-preview, .local-import-dialog pre {
+    margin: 0;
+    padding: 12px;
+    width: 100%;
+    max-height: min(13rem,32dvh);
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: 13px/1.65 ui-monospace,monospace;
+    border-radius: 9px;
+    background: var(--reading-raised);
+}
+@media (max-width: 560px), (pointer: coarse) {
+    .react-app .local-import-dialog button,.discover-hero .local-import-trigger { min-height: 44px; }
+    .react-app .local-import-dialog .import-modes button { padding-inline: 1px; font-size: 13px; }
+}

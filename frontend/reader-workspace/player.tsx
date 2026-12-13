@@ -44,8 +44,9 @@ type PlaybackDomain = {
         onChange: (state: PlaybackState) => void;
     }) => PlaybackController;
 };
-export function ReaderPlayer({ media, seek, locateTime, onLocationChange, follow, onFollow, onProgress }: {
+export function ReaderPlayer({ media, inline=false, seek, locateTime, onLocationChange, follow, onFollow, onProgress }: {
     media: ReaderMedia;
+    inline?:boolean;
     seek: SeekIntent | null;
     locateTime?: (seconds:number) => PlaybackLocation|null;
     onLocationChange?: (location:PlaybackLocation|null) => void;
@@ -112,9 +113,18 @@ export function ReaderPlayer({ media, seek, locateTime, onLocationChange, follow
     const move=(seconds:number)=>{const player=ref.current;if(!player||!ready)return;playAttempt.current++;controller.current?.cancel();pending.current=null;engaged.current=true;player.currentTime=Math.max(0,Math.min(duration,seconds));updateTime(player);};
     const toggle=()=>{const player=ref.current;if(!player)return;const attempt=++playAttempt.current;if(!player.paused){player.pause();return;}setError('');void player.play().catch(reason=>{if(ref.current===player&&playAttempt.current===attempt&&reason?.name!=='AbortError')setError('播放未能开始，请重试播放按钮。');});};
     const changeRate=(value:string)=>{const next=Number(value);if(ref.current)ref.current.playbackRate=next;setRate(next);};
-    return <section className="rw-player notranslate" translate="no" default-translate="no" aria-label="常驻播放控制">
-        {media.kind==='audio'?<audio {...props}/>:<video className="rw-player-video" {...props}/>}
-        <div className="rw-player-main">
+    const picture=useRef<HTMLDialogElement>(null);
+    return <section className="rw-player notranslate" translate="no" default-translate="no" aria-label={inline?'原声播放':'常驻播放控制'}>
+        {media.kind==='audio'?<audio {...props}/>:(
+            // Keep one media element when a transcript arrives mid-playback.
+            // With no text the picture stays in flow. Reading uses the same
+            // element in a modal, leaving only the playback bar over the page.
+            <dialog ref={picture} open={inline||undefined} className="rw-picture" aria-label="视频画面">
+                {!inline&&<button type="button" onClick={()=>picture.current?.close()}>返回正文</button>}
+                <video playsInline className="rw-player-video" {...props}/>
+            </dialog>
+        )}
+        {(!inline||media.kind==='audio')&&<div className="rw-player-main">
             <button type="button" className="rw-player-play" aria-label={playing?'暂停播放':'播放原声'} onClick={toggle}>{playing?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM14 5h4v14h-4z"/></svg>:<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>}</button>
             <div className="rw-player-track">
                 <input className="rw-player-progress" type="range" min="0" max={ready?duration:0} step="0.1" value={ready?Math.min(currentTime,duration):0} disabled={!ready} aria-label="播放进度" aria-valuetext={time(currentTime)+' / '+time(ready?duration:0)} style={{backgroundSize:(ready?Math.min(100,currentTime/duration*100):0)+'% 4px'}} onKeyDown={event=>{
@@ -127,6 +137,7 @@ export function ReaderPlayer({ media, seek, locateTime, onLocationChange, follow
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></svg>
             </button>}
             <div className="rw-player-rate"><ChoicePicker label="播放速度" value={String(rate)} options={PLAYBACK_RATES.map(n=>({value:String(n),label:n+'×'}))} onChange={changeRate}/></div>
-        </div>{error&&<p role="alert">{error}</p>}
+            {media.kind==='video'&&<button type="button" aria-haspopup="dialog" className="rw-show-picture" onClick={()=>picture.current?.showModal()}>看画面</button>}
+        </div>}{error&&<p role="alert">{error}</p>}
     </section>;
 }

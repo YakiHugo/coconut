@@ -25,6 +25,24 @@ test('local diagnostic details require explicit reveal and never persist',async(
 test('manual review uses immutable document commit, saves no inference, and rejects stale source',async()=>{const h=setup();h.controller.commands.openReview('a');h.controller.commands.editReview('人工译文');await h.controller.commands.saveReview();assert.equal(h.doc.segments[0].translations.zh.text,'人工译文');assert.equal(h.calls.length,0);h.controller.commands.editReview('unsaved');h.replace();assert.equal(h.controller.getSnapshot().review,null);assert.equal(h.doc.segments[0].translations.zh.text,'人工译文');});
 test('lost submit acknowledgement keeps durable original key and never resubmits',async()=>{let submits=0,queries=0;const h=setup({client:{submit:async()=>{submits++;throw Error('lost acknowledgement');},findSubmission:async()=>{queries++;return {protocolVersion:1,task:null};}}});await h.controller.commands.connect();h.controller.commands.configure({purpose:'summary',execution:'background'});h.controller.commands.consent(true);await h.controller.commands.submit();assert.equal(submits,1);const saved=JSON.parse(h.journal);assert.equal(saved.entries.length,1);assert.equal(saved.entries[0].payload.idempotencyKey,saved.entries[0].key);await h.controller.commands.refreshTasks();assert.equal(queries,1);assert.equal(submits,1);h.controller.commands.consent(true);await h.controller.commands.submit();assert.equal(submits,1);});
 test('foreground summary checkpoints and commits a complete receipt',async()=>{const h=setup();await h.controller.commands.connect();h.controller.commands.configure({purpose:'summary'});h.controller.commands.consent(true);await h.controller.commands.submit();assert.equal(h.doc.ai_answers?.[0].purpose,'summary');assert.equal(h.doc.summary_job,null);assert.equal(h.calls.length,1);});
+test('opening a matching summary checkpoint restores its provider and model but never carries consent or counts those batches toward a background task',async()=>{
+ const initialDocument={key:'doc',title:'Test',segments:[{id:'a',text:'a'.repeat(17000),start:0,end:20}]};
+ const plan=summary.plan(initialDocument),job=summary.create(plan,'codex','saved-model');
+ summary.accept(plan,job,{answer:'First batch',citations:['a']});
+ initialDocument.summary_job=job;
+ const h=setup({initialDocument}),{controller}=h;
+ await controller.commands.connect();
+ controller.commands.configure({provider:'claude',execution:'background',question:'Previous draft'});
+ controller.commands.consent(true);
+ controller.prepareSummary();
+ const state=controller.getSnapshot();
+ assert.equal(state.purpose,'summary');assert.equal(state.provider,'codex');assert.equal(state.model,'saved-model');
+ assert.equal(state.consent,false);assert.equal(state.execution,'foreground');assert.equal(state.question,'Previous draft');
+ assert.match(state.scopeNotice,/已保存 1 批，本次继续 2 次/);
+ controller.commands.configure({execution:'background'});
+ assert.match(controller.getSnapshot().scopeNotice,/共 3 次模型请求/);
+ assert.equal(h.calls.length,0);assert.equal(h.journal,null);
+});
 
 test('ABA connection generation invalidates an in-flight answer even with same identity',async()=>{let resolve;const h=setup({request:()=>new Promise(r=>resolve=r)});await h.controller.commands.connect();h.controller.commands.configure({question:'Explain'});h.controller.commands.consent(true);const pending=h.controller.commands.submit();await new Promise(r=>setTimeout(r,0));h.access.generation+=2;resolve({answer:'late',citations:['a']});await pending;assert.equal(h.doc.ai_answers,undefined);});
 test('stop during permission refresh never sends; repeat submit is single-flight',async()=>{const h=setup();await h.controller.commands.connect();let release;h.access.refresh=()=>new Promise(r=>release=r);h.controller.commands.configure({question:'Explain'});h.controller.commands.consent(true);const pending=h.controller.commands.submit();await h.controller.commands.submit();h.controller.commands.stop();release();await pending;assert.equal(h.calls.length,0);});

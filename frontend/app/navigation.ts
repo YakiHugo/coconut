@@ -1,4 +1,4 @@
-import {useEffect, useRef} from 'react';
+import {useEffect, useLayoutEffect, useRef} from 'react';
 import type {AppStore} from './store';
 import type {AppSnapshot} from './contracts';
 
@@ -19,6 +19,20 @@ function readingKey(hash: string) {
 export function useNavigation(store: AppStore, state: AppSnapshot) {
     const renderedRoute = route(state);
     const previous = useRef(renderedRoute);
+
+    useLayoutEffect(() => {
+        // Browser pixel restoration competes with per-document cue restoration.
+        const original=history.scrollRestoration;
+        history.scrollRestoration='manual';
+        return ()=>{history.scrollRestoration=original;};
+    }, []);
+    useLayoutEffect(() => {
+        // The reader restores its own anchor. A new page must not inherit
+        // the window offset of the previous long transcript.
+        if (state.workspace !== 'read' || !store.getDocument()?.segments.length) {
+            window.scrollTo?.({top:0,behavior:'instant'});
+        }
+    }, [renderedRoute,store,state.workspace]);
 
     useEffect(() => {
         const apply = () => {
@@ -50,7 +64,7 @@ export function useNavigation(store: AppStore, state: AppSnapshot) {
         };
     }, [store]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         // Applying the incoming URL can update the store before this render's effect runs.
         if (renderedRoute === previous.current || renderedRoute !== route(store.getSnapshot())) return;
         if (location.hash !== renderedRoute) history.pushState(null, '', renderedRoute);
