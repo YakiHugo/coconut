@@ -19,15 +19,57 @@ async function setup(){
   if(path==='api/v1/executor')return {ok:true,json:async()=>({protocolVersion:1,enabled:false})};
   assert.equal(path,'api/ask');const body=JSON.parse(options.body);calls.push(body);
   if(held)return new Promise((resolve,reject)=>{observed=options.signal;observed.addEventListener('abort',()=>{aborts++;reject(new w.DOMException('Cancelled','AbortError'));},{once:true});});
-  return {ok:true,json:async()=>({answer:'Authored translation',citations:body.segments.map(c=>c.id)})};
+  return {ok:true,json:async()=>({answer:'Authored response',citations:[body.segments[0].id]})};
  };
  for(const code of sources)w.eval(code);const adapter=w.CoconutLibraryStore.createLegacyAdapter({getStorage:()=>w.localStorage,validate:w.Coconut.validate});w.CoconutStorageProvider={initialize:async()=>({ok:true,adapter,loaded:adapter.load()})};w.eval(script);
  const button=text=>[...w.document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')||b.textContent)===text);
- await wait(()=>button('继续阅读'));button('继续阅读').click();await wait(()=>w.document.querySelector('.rw-passage'));button('来源与整理').click();await wait(()=>w.document.querySelector('dialog[open]'));button('逐句原文').click();await wait(()=>w.document.querySelector('.rw-cue'));
+ await wait(()=>button('继续阅读'));button('继续阅读').click();await wait(()=>w.document.querySelector('.rw-passage'));button('本篇工具').click();await wait(()=>w.document.querySelector('dialog[open]'));button('逐句原文').click();await wait(()=>w.document.querySelector('.rw-cue'));
  const selectText=async(id,from=0,to=15)=>{const el=w.document.querySelector(`[data-source-id="${id}"]`),range=w.document.createRange();range.setStart(el.firstChild,from);range.setEnd(el.firstChild,to);w.getSelection().removeAllRanges();w.getSelection().addRange(range);el.dispatchEvent(new w.MouseEvent('mouseup',{bubbles:true}));await wait(()=>button('理解选中文字'));};
  const consent=()=>[...w.document.querySelectorAll('.ai-workspace input[type=checkbox]')].find(el=>el.parentElement.textContent.startsWith('我确认'));
  return {w,doc,calls,scrolled,button,selectText,consent,hold:()=>held=true,get observed(){return observed;},get aborts(){return aborts;},saved:()=>JSON.parse(w.localStorage.getItem('coconut-reader-v1')).documents[0]};
 }
+test('empty summary opens a focused whole-document confirmation, discards old selection consent and returns without sending',async()=>{
+ const h=await setup(),{w}=h;try{
+  await h.selectText('cue-55');h.button('理解选中文字').click();
+  await wait(()=>w.document.activeElement===w.document.querySelector('.ai-workspace h2'));
+  h.button('检查本地 AI 连接').click();await wait(()=>w.document.querySelector('[data-testid=ai-readiness]').textContent.includes('已检测到'));
+  h.consent().click();await wait(()=>!h.button('执行本次任务').disabled);
+  h.button('返回所选原文').click();await wait(()=>w.document.activeElement?.dataset.sourceId==='cue-55');
+  w.document.querySelector('[data-mode=summary]').click();await wait(()=>h.button('生成整篇摘要'));
+  const trigger=h.button('生成整篇摘要');trigger.click();
+  await wait(()=>w.document.querySelector('.summary-confirmation')?.closest('dialog').open);
+  const dialog=w.document.querySelector('.summary-confirmation').closest('dialog');
+  assert.equal(dialog.contains(w.document.activeElement),true);
+  assert.match(dialog.textContent,/整篇 65 段/);assert.match(dialog.textContent,/订阅额度/);
+  assert.doesNotMatch(dialog.textContent,/Original phrase|精确选中|解释所选原文/);
+  assert.equal(h.button('返回所选原文'),undefined);assert.equal(h.button('确认生成摘要').disabled,true);
+  const consent=dialog.querySelector('input[type=checkbox]');assert.equal(consent.checked,false);
+  consent.click();await wait(()=>!h.button('确认生成摘要').disabled);
+  dialog.querySelectorAll('input[name=summary-provider]')[1].click();
+  await wait(()=>h.button('确认生成摘要').disabled);assert.equal(consent.checked,false);
+  dialog.dispatchEvent(new w.Event('cancel',{cancelable:true}));
+  await wait(()=>!dialog.open&&w.document.activeElement===trigger);
+  assert.equal(h.calls.length,0);
+ }finally{await w.happyDOM.close();}
+});
+test('whole-document confirmation requires readiness and explicit consent, then opens the saved summary without another request',async()=>{
+ const h=await setup(),{w}=h;try{
+  w.document.querySelector('[data-mode=summary]').click();await wait(()=>h.button('生成整篇摘要'));
+  const trigger=h.button('生成整篇摘要');trigger.click();
+  await wait(()=>w.document.querySelector('.summary-confirmation'));
+  const dialog=w.document.querySelector('.summary-confirmation'),consent=dialog.querySelector('input[type=checkbox]');
+  assert.equal(consent.disabled,true);assert.equal(h.button('确认生成摘要').disabled,true);
+  h.button('检查本地 AI 连接').click();await wait(()=>!consent.disabled);
+  assert.equal(h.calls.length,0);assert.equal(h.button('确认生成摘要').disabled,true);
+  consent.click();await wait(()=>!h.button('确认生成摘要').disabled);h.button('确认生成摘要').click();
+  await wait(()=>w.document.querySelector('.rw-summary-body')&&!w.document.querySelector('.summary-confirmation')&&w.document.activeElement===trigger);
+  assert.equal(h.calls.length,1);assert.equal(h.calls[0].segments.length,h.doc.segments.length);
+  assert.equal(h.calls[0].exact_selection,undefined);assert.equal(h.calls[0].language,'zh');
+  assert.equal(h.saved().ai_answers[0].purpose,'summary');
+  h.button('查看 AI 计划与记录').click();await wait(()=>w.document.activeElement===w.document.querySelector('.ai-workspace h2'));
+  assert.equal(h.calls.length,1);assert.equal(h.consent().checked,false);
+ }finally{await w.happyDOM.close();}
+});
 test('production selection actions reset stale task intent, focus the panel, preserve exact evidence and return to the continuous source',async()=>{
  const h=await setup(),{w}=h;try{
   await wait(()=>w.document.querySelector('[data-source-id="cue-55"]'));

@@ -235,7 +235,7 @@
    if(needle===cached?.query){cached.input=query;return cached.result;}
    const byCue=new Map(),previews=new Map(),failure=yield* prefixTableSteps(needle);
    const entryFor=span=>{let entry=byCue.get(span.cue.id);if(!entry){entry={text:[],translations:Object.create(null),phrases:Object.create(null)};byCue.set(span.cue.id,entry);}return entry;};
-   let processedRuns=0;
+   let processedRuns=0,occurrences=0;
    if(needle)for(const run of runs){
     if(scope==='text'&&run.field!=='text'||scope==='translations'&&run.field!=='translation')continue;
     let firstSpan=0,lastSpan=0,nextPhraseSpan=0,highlightSpan=0,unionStart=-1,unionEnd=-1;
@@ -261,12 +261,15 @@
      lastSpan=Math.max(lastSpan,firstSpan);
      while(lastSpan<run.spans.length&&run.spans[lastSpan].start<end){lastSpan++;if(lastSpan%128===0)yield;}
      const count=lastSpan-firstSpan;if(!count)continue;
+     // A phrase can span cues or recur within one cue. Neither merged
+     // highlight ranges nor the per-cue previews count individual matches.
+     occurrences++;
      const key=fieldKey+':'+run.spans[firstSpan].cue.id,existing=previews.get(key);
      const needsPreview=!existing||existing.cueCount===1&&count>1;
      const assignFrom=Math.max(nextPhraseSpan,firstSpan);
      if(needsPreview||count>1&&assignFrom<lastSpan){
       const first=firstSpan,last=lastSpan;let ids;
-      const hit={field:run.field,language:run.language,id:run.spans[first].cue.id,lastId:run.spans[last-1].cue.id,cueCount:count,firstRange:{start:Math.max(0,start-run.spans[first].start),end:Math.min(run.spans[first].end,end)-run.spans[first].start},
+      const hit={field:run.field,language:run.language,id:run.spans[first].cue.id,time:run.spans[first].cue.start,lastId:run.spans[last-1].cue.id,cueCount:count,firstRange:{start:Math.max(0,start-run.spans[first].start),end:Math.min(run.spans[first].end,end)-run.spans[first].start},
        get ids(){return ids??=run.spans.slice(first,last).map(span=>span.cue.id);},snippet:rangeSnippet(run.text,start,end)};
       if(needsPreview)previews.set(key,hit);
       if(count>1){for(let position=assignFrom;position<last;position++){entryFor(run.spans[position]).phrases[fieldKey]=hit;if((position+1)%128===0)yield;}nextPhraseSpan=last;}
@@ -275,7 +278,7 @@
     yield* flushHighlight();
     if(++processedRuns%128===0)yield;
    }
-   const result={byCue,previews};results.set(scope,{input:query,query:needle,result});return result;
+   const result={byCue,previews,occurrences};results.set(scope,{input:query,query:needle,result});return result;
   }};
   return index;
  }

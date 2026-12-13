@@ -1,7 +1,7 @@
 import {readingReviewSubmissionFailure} from '../app/reading-review-state';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReaderCue, ReaderDocument, ReaderView, ReaderWorkspaceProps, ReaderSourceTarget } from './contracts';
-import { captureSourceSelection, readingSourceOffset, time, translationTarget, visibleSourceRange, type SourceSelection } from './domain';
+import { captureSourceSelection, readingSourceOffset, literalSearch, time, translationTarget, visibleSourceRange, type SourceSelection } from './domain';
 import { ReaderPlayer, PLAYBACK_RATES, type PlaybackLocation, type SeekIntent } from './player';
 import {ReaderSummary} from './summary';
 import {useReaderKeyboard} from '../reading-preferences/keyboard';
@@ -44,8 +44,10 @@ const domain = () => (window as unknown as {
 }).Coconut;
 const UNCONFIRMED_SAVE = '尚未保存。内容可能已更新或存储暂不可用，请保留草稿后重试。';
 export function ReaderWorkspace(props: ReaderWorkspaceProps) { return <WorkspaceSession key={props.document.key} {...props}/>; }
-function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onReadingPosition, onRequestAi, onDirtyChange, onMediaProgress, saveStatus, onVisibleSelection, navigationRequest, onNavigationHandled, initialView, onViewChange, shortcutsEnabled=false, onOpenSummary, aiReturnRequest, resourcePanel, sourcePanel, sourceStatus, chineseScript='source' }: ReaderWorkspaceProps) {
+function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onReadingPosition, onRequestAi, onDirtyChange, onMediaProgress, saveStatus, onVisibleSelection, navigationRequest, onNavigationHandled, initialView, onViewChange, shortcutsEnabled=false, onOpenSummary, aiReturnRequest, resourcePanel, sourcePanel, sourceStatus, subtitleImport, chineseScript='source' }: ReaderWorkspaceProps) {
     const modeTabsId = useId();
+    const hasText=doc.segments.length>0;
+    const canCalibrate=hasText&&media?.identity.startsWith('file-candidate-v1:');
     const [reviewFailure,setReviewFailure]=useState('');
     useEffect(()=>{
         const read=()=>setReviewFailure(readingReviewSubmissionFailure(doc.key));
@@ -144,7 +146,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         if(!focus){setSelection(null);scopeRef.current?.focus({preventScroll:true});setStatus('所选原文当前不可见，请重新选择；未恢复旧选区。');return;}
         focus.focus({preventScroll:true});first?.scrollIntoView?.({block:'center'});setStatus('');
     },[restoreSelection]);
-    const [sourceFocus,setSourceFocus]=useState<{id:number;target:ReaderSourceTarget}|null>(null);
+    const [sourceFocus,setSourceFocus]=useState<{id:number;target:ReaderSourceTarget;hasMedia:boolean}|null>(null);
     const scopeRef=useRef<HTMLElement|null>(null),searchRef=useRef<HTMLInputElement|null>(null),helpClose=useRef<HTMLButtonElement|null>(null),helpDialog=useRef<HTMLDialogElement|null>(null);
     const [keyboardHelp,setKeyboardHelp]=useState(false),[summaryCitation,setSummaryCitation]=useState('');
     const readingReturn=useRef<(ReadingPosition&{revision:number;mode:'transcript'|'passages';query:string})|null>(null);
@@ -228,7 +230,8 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         return {cueId:cue.id,partIndex};
     },[playbackIndex,calibrated,mode]);
     const onLocationChange=useCallback((location:PlaybackLocation|null)=>setActivePlayback({attachmentId,location}),[attachmentId]);
-    const search=useTranscriptSearch(host,query,displayText,searchOpen&&mode!=='summary',doc.segments,mode,cleanup.projection,activeReview);
+    const [matchCue,setMatchCue]=useState<string>();
+    const search=useTranscriptSearch(host,query,displayText,searchOpen&&mode!=='summary',doc.segments,mode,cleanup.projection,activeReview,matchCue);
     const passages=useMemo(()=>passageDomain().build(doc.segments,{source:doc.segments,layout:'reading'}),[doc.segments]);
     const summaryOpen=mode==='summary';
     const visibleCueIds=useMemo(()=>summaryOpen?[]:doc.segments.map(cue=>cue.id),[doc.segments,summaryOpen]);
@@ -263,9 +266,21 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
                 if(media){seekTo(target.time);setStatus('已定位时间书签 '+time(target.time)+'，未自动播放。');}
                 else setStatus('时间书签 '+time(target.time)+'。原声尚未载入，请载入原文件后在播放器定位。');
             }else setStatus('已打开笔记所属文稿；项目笔记保存在「我的内容」中。');
-            setSourceFocus({id:request.id,target});
+            setSourceFocus({id:request.id,target,hasMedia:!!media});
         }else if(doc.segments.some(cue=>cue.id===request.cueId)){
-            if(request.reviewIssue){setToolsOpen(false);setMode('transcript');setSelection(null);locate(request.cueId,true);}
+            if(request.libraryMatch){
+                const term=request.libraryMatch.query?.trim()??'';
+                const cue=doc.segments.find(item=>item.id===request.cueId);
+                // A cross-cue match still has a valid anchor, even when
+                // the in-paragraph search cannot highlight the full phrase.
+                const highlight=cue&&literalSearch(displayText(term))?.test(displayText(cue.text));
+                setSelection(null);
+                setMode('transcript');
+                setMatchCue(request.cueId);
+                setQuery(highlight?term:'');
+                setSearchOpen(Boolean(highlight));
+                locate(request.cueId,true);
+            }else if(request.reviewIssue){setToolsOpen(false);setMode('transcript');setSelection(null);locate(request.cueId,true);}
             else if(mode==='summary')navigateSummary(request.cueId);else locate(request.cueId,true);
         }
         onNavigationHandled?.(request);
@@ -276,7 +291,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         if(target.kind==='cue'||(target.kind==='exact-excerpt'&&target.cueId)){
             const row=host.current?.querySelector<HTMLElement>('[data-cue-id="'+CSS.escape(target.cueId!)+'"]');
             element=row?.querySelector<HTMLElement>('.rw-original')||null;
-        }else if(target.kind==='bookmark')element=scopeRef.current?.querySelector<HTMLElement>('.rw-player-play')||scopeRef.current;
+        }else if(target.kind==='bookmark'&&sourceFocus.hasMedia)element=scopeRef.current?.querySelector<HTMLElement>('.rw-player-play,video')||scopeRef.current;
         else element=scopeRef.current;
         element?.focus({preventScroll:true});
         const cueId=target.kind==='cue'||target.kind==='exact-excerpt'?target.cueId:null;
@@ -441,7 +456,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         return()=>window.cancelAnimationFrame(frame);
     },[mode]);
     const closeSearch=()=>{
-        pendingSearchReturn.current=true;setSearchOpen(false);setQuery('');
+        pendingSearchReturn.current=true;setMatchCue(undefined);setSearchOpen(false);setQuery('');
     };
     const moveSearch=(direction:number)=>{
         scrollPosition.current?.flush();manualTakeover.current=false;setFollow(false);search.move(direction);
@@ -476,7 +491,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
     const shiftRate=(direction:number)=>{const player=currentPlayer();if(!player)return false;const current=player.playbackRate;
         const next=direction>0?PLAYBACK_RATES.find(rate=>rate>current):[...PLAYBACK_RATES].reverse().find(rate=>rate<current);
         if(next!==undefined)player.playbackRate=next;return true;};
-    useReaderKeyboard({scopeRef,searchRef,enabled:shortcutsEnabled,active:!keyboardHelp,actions:{find:openSearch,help:()=>{setKeyboardHelp(true);return true;},back:()=>shiftPlayback(-5),forward:()=>shiftPlayback(5),play:toggleKeyboardPlayback,slower:()=>shiftRate(-1),faster:()=>shiftRate(1),locate:()=>{if(!active)return false;if(mode==='summary')navigateSummary(active.cueId);else locate(active.cueId);return true;}}});
+    useReaderKeyboard({scopeRef,searchRef,enabled:shortcutsEnabled,active:hasText&&!keyboardHelp,actions:{find:openSearch,help:()=>{setKeyboardHelp(true);return true;},back:()=>shiftPlayback(-5),forward:()=>shiftPlayback(5),play:toggleKeyboardPlayback,slower:()=>shiftRate(-1),faster:()=>shiftRate(1),locate:()=>{if(!active)return false;if(mode==='summary')navigateSummary(active.cueId);else locate(active.cueId);return true;}}});
     const save = async (next: ReaderDocument, expectedRevision = revision) => {
         if (saving.current)
             return false;
@@ -628,36 +643,43 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         }
     };
     const sourceUrl=safeSourceURL(doc.source_url);
-    return <article className={"reader-workspace"+(media?" rw-has-player":"")} ref={scopeRef} data-following={following} tabIndex={0} aria-label="阅读与原声工作区">
+    return <article className={"reader-workspace"+(hasText?(media?" rw-has-player":""):" rw-media-only")} ref={scopeRef} data-following={following} tabIndex={0} aria-label="阅读与原声工作区">
     <header className="rw-document-header">
         <h1 className="notranslate" translate="no" default-translate="no">{doc.title}</h1>
         <div className="rw-document-meta notranslate" translate="no" default-translate="no">
-            <span>{doc.segments.length ? time(doc.segments.at(-1)?.end || 0) : '原声项目 · 尚无文字稿'}</span>
+            <span>{!hasText ? '原声项目' : media ? `${doc.segments.length} 个片段` : time(doc.segments.at(-1)?.end || 0)}</span>
             {speakerCount>0&&<span>{speakerCount}{(doc.provenance as Record<string,unknown>|undefined)?.speaker_method&&(doc.provenance as Record<string,unknown>).speaker_method!=='unavailable'?' 个声音分组':' 位说话人'}</span>}
             {sourceUrl&&<a href={sourceUrl} target="_blank" rel="noopener noreferrer">原始来源 ↗</a>}
-            <button type="button" className="rw-source-entry" onClick={()=>openTools('source')}>来源与整理</button>
+            <button type="button" className="rw-source-entry" onClick={()=>openTools('source')}>{hasText?'本篇工具':'来源详情'}</button>
         </div>
-        {saveStatus && saveStatus!=='saved' && <p role="status">{saveStatus==='pending'||saveStatus==='saving'?'正在保存…':'保存尚未确认，请保留本页修改。'}</p>}
-        {sourceStatus}
-        {reviewFailure&&<p role="status">自动精校未提交。{reviewFailure} <button type="button" onClick={()=>openTools('processing')}>打开精校</button></p>}
+        {saveStatus && !['saved','pending','saving'].includes(saveStatus) && <p role="status">保存尚未确认，请保留本页修改。</p>}
+        {hasText&&sourceStatus}
+        {hasText&&reviewFailure&&<p role="status">自动精校未提交。{reviewFailure} <button type="button" onClick={()=>openTools('processing')}>打开精校</button></p>}
     </header>
-    <ReaderDialog open={toolsOpen} title="来源与整理" onClose={()=>setToolsOpen(false)}>
-        <nav className="rw-tool-nav" aria-label="文字稿工具">
-            {[['source','原始来源'],...(chapters.length?[['chapters','章节']]:[]),...(resourcePanel?[['processing','文字整理']]:[]),...(media&&doc.segments.length?[['timing','时间校准']]:[])].map(([id,label])=><button type="button" key={id} aria-current={tool===id?'page':undefined} onClick={()=>setTool(id)}>{label}</button>)}
-        </nav>
-        <div className="rw-tool-content" hidden={tool!=='source'}>{doc.segments.length>0&&<button type="button" disabled={anyDirty||busy} onClick={()=>{changeMode('transcript');setToolsOpen(false);}}>逐句原文</button>}<ReaderSource doc={doc}/>{media?.availability==='local_session'&&<p>刷新后需重新选择原文件。</p>}{doc.segments.length>0&&sourcePanel}</div>
+    <ReaderDialog open={toolsOpen} title={hasText?'本篇工具':'来源详情'} onClose={()=>setToolsOpen(false)}>
+        {hasText&&<nav className="rw-tool-nav" aria-label="文字稿工具">
+            {[['source','原始来源'],...(chapters.length?[['chapters','章节']]:[]),...(resourcePanel?[['processing','文字整理']]:[]),...(canCalibrate?[['timing','时间校准']]:[]),['export','导出']].map(([id,label])=><button type="button" key={id} aria-current={tool===id?'page':undefined} onClick={()=>setTool(id)}>{label}</button>)}
+        </nav>}
+        <div className="rw-tool-content" hidden={hasText&&tool!=='source'}>{doc.segments.length>0&&<button type="button" disabled={anyDirty||busy} onClick={()=>{changeMode('transcript');setToolsOpen(false);}}>逐句原文</button>}<ReaderSource doc={doc}/>{media?.availability==='local_session'&&<p>刷新后需重新选择原文件。</p>}{doc.segments.length>0&&sourcePanel}</div>
         <div className="rw-tool-content" hidden={tool!=='chapters'}>
             <nav aria-label="章节目录"><ol className="rw-chapter-list">{chapters.map(chapter=><li key={chapter.cue_id}>
                 <button type="button" onClick={()=>{setToolsOpen(false);locate(chapter.cue_id,true);}}>{displayText(chapter.title)}</button>
             </li>)}</ol></nav>
         </div>
         <div className="rw-tool-content" hidden={tool!=='processing'}>{resourcePanel}</div>
-        <div className="rw-tool-content" hidden={tool!=='timing'}>{media && doc.segments.length > 0 && <section className="rw-calibration"><h3>时间校准</h3><p>当前偏移：{calibrated} 秒</p><p>仅调整播放映射，不修改原始字幕时间。正数表示媒体比字幕晚。</p><label>偏移秒数 <input type="number" min="-3600" max="3600" step="0.1" value={offset} disabled={busy} onChange={e => {setOffsetStarted(true);setOffset(e.target.value);}}/></label><button disabled={busy || !media.identity.startsWith('file-candidate-v1:') || offset.trim() === '' || !Number.isFinite(Number(offset)) || Math.abs(Number(offset)) > 3600} onClick={async() => {if(await save({ ...doc, media_timing: { version: 1, identity: media.identity, offset: Number(offset) } })){setOffsetStarted(false);setOffset('');}}}>保存校准</button><button disabled={busy} onClick={()=>{setOffsetStarted(false);setOffset('');}}>取消校准草稿</button></section>}</div>
+        <div className="rw-tool-content" hidden={tool!=='timing'}>{media && canCalibrate && <section className="rw-calibration"><h3>时间校准</h3><p>当前偏移：{calibrated} 秒</p><p>仅调整播放映射，不修改原始字幕时间。正数表示媒体比字幕晚。</p><label>偏移秒数 <input type="number" min="-3600" max="3600" step="0.1" value={offset} disabled={busy} onChange={e => {setOffsetStarted(true);setOffset(e.target.value);}}/></label><button disabled={busy || !media.identity.startsWith('file-candidate-v1:') || offset.trim() === '' || !Number.isFinite(Number(offset)) || Math.abs(Number(offset)) > 3600} onClick={async() => {if(await save({ ...doc, media_timing: { version: 1, identity: media.identity, offset: Number(offset) } })){setOffsetStarted(false);setOffset('');}}}>保存校准</button><button disabled={busy} onClick={()=>{setOffsetStarted(false);setOffset('');}}>取消校准草稿</button></section>}</div>
+        {hasText&&<div className="rw-tool-content" hidden={tool!=='export'}>
+            <ReaderExports displayText={displayText} doc={doc} hasDrafts={anyDirty}/>
+        </div>}
+        {hasText&&<button className="rw-shortcut-help" type="button" onClick={()=>setKeyboardHelp(true)}>阅读快捷键</button>}
         {(tool==='timing')&&status&&<p role="status">{status}</p>}
     </ReaderDialog>
- {media ? <ReaderPlayer key={attachment.current.id} media={media} seek={seek?.attachmentId===attachment.current.id?seek:null} locateTime={locateTime} onLocationChange={onLocationChange} follow={following} onFollow={doc.segments.length?followNow:undefined} onProgress={onMediaProgress}/> : (!sourceStatus&&(!sourcePanel||doc.segments.length>0)) && <p className="rw-media-unavailable">{doc.source_url ? '原声未载入。' : doc.local_media_source ? '重新选择原文件以载入原声。' : '未关联原声。'}</p>}
+ {media ? <ReaderPlayer inline={!hasText} key={attachment.current.id} media={media} seek={seek?.attachmentId===attachment.current.id?seek:null} locateTime={locateTime} onLocationChange={onLocationChange} follow={following} onFollow={doc.segments.length?followNow:undefined} onProgress={onMediaProgress}/> : (!sourceStatus&&(!sourcePanel||doc.segments.length>0)) && <p className="rw-media-unavailable">{doc.source_url ? '原声未载入。' : doc.local_media_source ? '重新选择原文件以载入原声。' : '未关联原声。'}</p>}
 
- {doc.segments.length === 0 ? (media || !sourcePanel&&!sourceStatus) && <section className="rw-empty"><h2>先播放原文件</h2><p>{doc.transcript_status === 'processing' ? '文字稿处理中…' : '暂无文字稿。'}</p></section> : <>
+ {!hasText ? <section className="rw-transcript-start" aria-label="文字稿">
+    <h2>{doc.transcript_status==='processing'?'文字稿处理中':'暂无文字稿'}</h2>
+    <div className="rw-transcript-actions">{sourceStatus}{subtitleImport}</div>
+ </section> : <>
  <div className="rw-content-switch"><ReadingModeTabs mode={mode} id={modeTabsId} onChange={changeMode}/><button type="button" className="rw-search-trigger" data-native-command="find-transcript" ref={searchTrigger} aria-label="搜索文字稿" aria-expanded={searchOpen&&mode!=='summary'} aria-controls={`${modeTabsId}-search`} onClick={openSearch}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>查找</span></button></div>
  {mode==='passages'&&(availableReview||chapters.length>0)&&<div className="rw-review-version notranslate" translate="no" default-translate="no">
     {chapters.length>0&&<button type="button" onClick={()=>openTools('chapters')}>章节</button>}
@@ -671,7 +693,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
     if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeSearch();}
     else if(event.key==='Enter'&&event.target===searchRef.current){event.preventDefault();moveSearch(event.shiftKey?-1:1);}
  }}>
-    <label><span className="rw-sr-only">搜索文字稿</span><input ref={searchRef} type="search" placeholder="搜索文字稿" value={query} onChange={e=>{scrollPosition.current?.flush();manualTakeover.current=false;setFollow(false);setQuery(e.target.value);}}/></label>
+    <label><span className="rw-sr-only">搜索文字稿</span><input ref={searchRef} type="search" placeholder="搜索文字稿" value={query} onChange={e=>{scrollPosition.current?.flush();manualTakeover.current=false;setFollow(false);setMatchCue(undefined);setQuery(e.target.value);}}/></label>
     {query.trim()&&<span className="rw-search-count" role="status">{search.count?`第 ${search.index} / ${search.count} 处`:'无匹配'}</span>}
     <button type="button" aria-label="上一处" disabled={!search.count} onClick={()=>moveSearch(-1)}>↑</button>
     <button type="button" aria-label="下一处" disabled={!search.count} onClick={()=>moveSearch(1)}>↓</button>
@@ -737,7 +759,8 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
     <button type="button" className="rw-selection-close" aria-label="关闭选文操作" onClick={dismissSelection}>×</button>
  </SelectionToolbar>}
 
- <section className="rw-tools" aria-label="阅读工具"><button type="button" onClick={()=>setKeyboardHelp(true)}>阅读快捷键</button>{keyboardHelp&&<dialog ref={helpDialog} role="dialog" aria-modal="true" aria-label="阅读快捷键" onCancel={event=>{event.preventDefault();setKeyboardHelp(false);}} onClose={()=>setKeyboardHelp(false)} onKeyDown={event=>{if(event.key==='Tab'){event.preventDefault();helpClose.current?.focus();}if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setKeyboardHelp(false);}}}><h2>阅读快捷键</h2><p>在阅读正文获得焦点时：/ 查找，← / J 后退 5 秒，→ / L 前进 5 秒，空格 / K 播放或暂停，[ / ] 降低或提高倍率，G 定位当前原话，? 显示帮助。</p><p>{shortcutsEnabled?'阅读快捷键已开启':'阅读快捷键已关闭'}</p><button ref={helpClose} onClick={()=>setKeyboardHelp(false)}>关闭快捷键帮助</button></dialog>}<ReaderExports displayText={displayText} doc={doc} hasDrafts={anyDirty}/></section><p role="status" aria-live="polite">{status}</p></article>;
+ {hasText&&keyboardHelp&&<dialog ref={helpDialog} role="dialog" aria-modal="true" aria-label="阅读快捷键" onCancel={event=>{event.preventDefault();setKeyboardHelp(false);}} onClose={()=>setKeyboardHelp(false)} onKeyDown={event=>{if(event.key==='Tab'){event.preventDefault();helpClose.current?.focus();}if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setKeyboardHelp(false);}}}><h2>阅读快捷键</h2><p>在阅读正文获得焦点时：/ 查找，← / J 后退 5 秒，→ / L 前进 5 秒，空格 / K 播放或暂停，[ / ] 降低或提高倍率，G 定位当前原话，? 显示帮助。</p><p>{shortcutsEnabled?'阅读快捷键已开启':'阅读快捷键已关闭'}</p><button ref={helpClose} onClick={()=>setKeyboardHelp(false)}>关闭快捷键帮助</button></dialog>}
+ <p role="status" aria-live="polite">{status}</p></article>;
 }
 
 

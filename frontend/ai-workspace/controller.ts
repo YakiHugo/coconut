@@ -89,7 +89,10 @@ export function createAiController(d:AiDependencies) {
  return {status:'ready',ready:true,reason:`${name} 已检测到订阅连接；未验证指定模型、可用额度或账单。发送前仍需确认，可能使用已启用的额外付费额度。`};
  }
  function retryReadiness(e:Domain){return taskReadiness({...state,purpose:'summary',execution:'background',provider:e.payload.provider,model:e.payload.model||''});}
- function emit(){if(closed)return;if(state.resumeKey){const e=entries.find(e=>e.key===state.resumeKey);if(!e?.task||resumeSignature(e)!==resumeReviewIdentity)invalidate();}let notice='请先打开原文。';if(doc){try{if(state.resumeKey){const e=entries.find(e=>e.key===state.resumeKey);notice=`原任务 ${e?.task?.taskId}；原执行 ${e?.task?.attemptId}；已保存 ${e?.task?.resume?.completedBatches||0} 批，剩余 ${e?.task?.resume?.remainingRequests||0} 次。未知结果的上次请求可能已消耗额度，续跑不会自动发生。`;}else if(state.purpose==='summary'){const p=summary.plan(doc),job=summary.clean(doc.summary_job);notice=summary.notice(p,job&&summary.current(job,doc)&&job.provider===state.provider&&(job.model||'')===state.model?job:null,true);}else if(state.purpose==='translation'&&state.translationEngine==='offline')notice=`本机离线翻译 ${selection?.segments.length||0} 段，不发送给订阅提供商。${state.allowDownload?'允许下载所需模型；下载可能连接模型供应方。':'不允许下载模型，缺少模型时停止。'}粗稿不能保证上下文一致。`;else notice=`发送 ${selection?.segments.length||0} 段已显示原文${state.purpose==='translation'?'及所选范围内上下文与匹配术语':''}给 ${state.provider}，模型 ${state.model||'CLI 默认'}。不发送媒体与阅读笔记；使用订阅额度，可能消耗已启用的额外付费额度。`;}catch(error){notice=(error as Error).message;}}
+ function emit(){if(closed)return;if(state.resumeKey){const e=entries.find(e=>e.key===state.resumeKey);if(!e?.task||resumeSignature(e)!==resumeReviewIdentity)invalidate();}let notice='请先打开原文。';if(doc){try{if(state.resumeKey){const e=entries.find(e=>e.key===state.resumeKey);notice=`原任务 ${e?.task?.taskId}；原执行 ${e?.task?.attemptId}；已保存 ${e?.task?.resume?.completedBatches||0} 批，剩余 ${e?.task?.resume?.remainingRequests||0} 次。未知结果的上次请求可能已消耗额度，续跑不会自动发生。`;}else if(state.purpose==='summary'){const p=summary.plan(doc),saved=state.execution==='foreground'?summary.clean(doc.summary_job):null;
+ const job=saved&&summary.current(saved,doc)&&saved.provider===state.provider&&(saved.model||'')===state.model?saved:null;
+ notice=summary.notice(p,job,!unsavedContent);
+ if(!state.busy&&job?.status==='interrupted')notice+=' 上次请求可能已消耗额度，重试会再次使用额度。';}else if(state.purpose==='translation'&&state.translationEngine==='offline')notice=`本机离线翻译 ${selection?.segments.length||0} 段，不发送给订阅提供商。${state.allowDownload?'允许下载所需模型；下载可能连接模型供应方。':'不允许下载模型，缺少模型时停止。'}粗稿不能保证上下文一致。`;else notice=`发送 ${selection?.segments.length||0} 段已显示原文${state.purpose==='translation'?'及所选范围内上下文与匹配术语':''}给 ${state.provider}，模型 ${state.model||'CLI 默认'}。不发送媒体与阅读笔记；使用订阅额度，可能消耗已启用的额外付费额度。`;}catch(error){notice=(error as Error).message;}}
  state={...state,readiness:taskReadiness(),unsavedContent,recoveries:recoveries.map(r=>({id:r.id,title:r.document.title||r.document.key,canRetry:r.owner===doc&&r.authority===live&&r.revision===d.getRevision(r.document.key)})),hasDirtyDrafts:recoveries.length>0||unsavedContent||drafts.size>0||glossaryDrafts.size>0||!!state.review&&state.review.text!==state.review.baseline,revision:String(++revision),documentKey:doc?.key||null,title:doc?.title||'',selection:selection?clone(selection):null,scopeNotice:notice,answers:history(),reviewQueue:doc?.segments?.length?(()=>{const queue=new Map<number,Domain>(core.translationReviewQueue(doc,state.target,true).entries.map((e:Domain)=>[e.position,e]));return doc!.segments.map((cue:SourceCue,position:number)=>({id:cue.id,text:cue.text,status:queue.get(position)?.status||'current',reason:queue.get(position)?.reason||'没有待核对提示，仍可修正译文'}));})():[],tasks:entries.filter(entryBound).map(e=>({key:e.key,binding:d.access.identity(),generation:d.access.generation,title:e.title||e.payload.document.key,...(e.task?taskIdentity(e.task):{}),provider:e.payload.provider,model:e.payload.model||'',status:e.task?.status||'提交结果待确认',accepted:accepted(e),canAccept:receivable(e),canResume:entryOwner(e)===doc&&resumable(e),canCancel:!e.task||!terminal.has(e.task.status)||!!(e.resumeIntent&&!e.resumeIntent.receipt),canRetry:!!e.missing&&!e.task&&!e.cancelRequested&&sourceMatches(e,entryOwner(e))&&retryReadiness(e).ready,retryUnavailableReason:e.missing&&!e.task&&!e.cancelRequested&&!retryReadiness(e).ready?retryReadiness(e).reason:undefined,requestCount:requestCount(e),archived:!!e.task?.archivedAt,canArchive:!!e.task&&!e.task.archivedAt&&(['succeeded','failed'].includes(e.task.status)||(e.task.status==='cancelled'&&e.task.cancellation?.executionSettled===true)),unknown:!e.task||!!(e.resumeIntent&&!e.resumeIntent.receipt)})).concat(externalTasks.filter(t=>!entries.some(e=>e.task?.taskId===t.taskId)).map(t=>({key:'external:'+t.taskId,binding:d.access.identity(),generation:d.access.generation,title:t.document?.key||'独立任务',...taskIdentity(t),provider:t.provider,model:t.model||'',status:t.status,accepted:false,canAccept:false,canResume:false,canCancel:['queued','running','cancel_requested'].includes(t.status),canRetry:false,retryUnavailableReason:undefined,requestCount:0,unknown:false,archived:!!t.archivedAt,canArchive:!t.archivedAt&&(['succeeded','failed'].includes(t.status)||(t.status==='cancelled'&&t.cancellation?.executionSettled===true))}))) };listeners.forEach(fn=>fn());}
  function error(value:unknown){state.message=value instanceof Error?value.message:'操作未完成，请重试查询。';const details=(value as Domain)?.localProviderDetails;localDetails=details?[details.upstreamCode,details.message].filter(v=>typeof v==='string').join('：').slice(0,300):null;state.localErrorAvailable=!!localDetails;state.localError=null;emit();}
  function clearError(){localDetails=null;state.localError=null;state.localErrorAvailable=false;}
@@ -168,6 +171,20 @@ export function createAiController(d:AiDependencies) {
  const options=e.task.attemptId&&e.task.inputDigest?{expected:taskIdentity(e.task)}:{};
  const response=await client.cancel(e.task.taskId,options);if(closed||binding!==d.access.identity()||generation!==d.access.generation)return;if(response.protocolVersion!==1)throw Error('取消协议不匹配');applyTask(e,response.task);saveJournal();state.message='取消已请求，等待执行收尾；结果不会被接收。';emit();
  }
+ function prepareSummary(){
+  if(!doc||state.busy)return;
+  // Only the same source, provider and model can continue a foreground checkpoint.
+  const saved=summary.clean(doc.summary_job);
+  invalidate();
+  state.purpose='summary';
+  state.execution='foreground';
+  if(saved&&summary.current(saved,doc)){
+   state.provider=saved.provider;
+   state.model=saved.model||'';
+  }
+  if(!unsavedContent)state.message='';
+  emit();
+ }
  const commands:AiCommands={
  configure(patch){invalidate();state={...state,...patch};syncGlossary();emit();},
  consent(value){state.consent=value===true;clearError();emit();},
@@ -218,7 +235,7 @@ export function createAiController(d:AiDependencies) {
  if(incoming&&(incoming.documentKey!==next?.key||incoming.revision!==externalRevision||incoming.segments.some(c=>!next?.segments.some((s:SourceCue)=>s.id===c.id&&s.text===c.text)))){invalidate();selection=null;state.message='选择的原文依据已变化，请重新选择。';}else if(JSON.stringify(selection)!==JSON.stringify(incoming)){invalidate();selection=incoming?clone(incoming):null;}
  syncGlossary();if(next?.language&&['en','zh','ja','ko','fr','de','es'].includes(next.language))state.source=next.language;emit();}
  return {commands,subscribe(fn:()=>void){listeners.add(fn);return()=>listeners.delete(fn);},getSnapshot:()=>state,
- setDocument,
+ setDocument,prepareSummary,
  connectionChanged(){connectionEpoch++;capability=null;languageStatus=null;state.offlineAvailable=false;externalTasks=[];archiveCursor='';invalidate();if(owner){owner.stop=true;owner.retired=true;}state.connected=false;state.message='连接已变化，请重新检查；旧请求不会恢复或重试。';emit();},
  clearTransientError(){clearError();emit();},dispose(){closed=true;if(owner){owner.stop=true;owner.abort?.abort();}localDetails=null;listeners.clear();}
  };

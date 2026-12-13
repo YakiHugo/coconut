@@ -17,7 +17,7 @@ import {SavedSourceMedia} from './saved-source-media';
 import { MediaSource } from './media-source';
 import { AiPanel, type SelectionAiRequest } from './ai';
 import type { AiSelection } from '../ai-workspace/contracts';
-import {SubtitleRecovery} from '../recovery-import/recovery';
+import {ProjectSubtitleImport} from './local-import';
 import { Discover } from './discover';
 import {ToastProvider, useToast} from './toast';
 import {ActivityCenter,type TaskOverview} from './activity';
@@ -34,6 +34,7 @@ function ApplicationContent({store,storageSettings}: {store:AppStore;storageSett
     const [settingsOpen,setSettingsOpen]=useState(false);
     const [taskHost,setTaskHost]=useState<HTMLDivElement|null>(null);
     const [sourcePanelHost,setSourcePanelHost]=useState<HTMLDivElement|null>(null);
+    const [uploadHost,setUploadHost]=useState<HTMLDivElement|null>(null);
     const [processingHost,setProcessingHost]=useState<HTMLDivElement|null>(null);
     const [tasks,setTasks]=useState<TaskOverview>({total:0,running:0,attention:0});
     const [sourceTasks,setSourceTasks]=useState<TaskOverview>({total:0,running:0,attention:0});
@@ -52,7 +53,10 @@ function ApplicationContent({store,storageSettings}: {store:AppStore;storageSett
         setSelection(previous=>state.workspace!=='read'||previous?.documentKey!==document?.key?null:previous);
         if(state.workspace!=='read')setAiReturnRequest(undefined);
     },[state.workspace,document?.key]);
-    useEffect(()=>{setSettingsOpen(false);},[state.workspace,state.activeKey]);
+    useEffect(()=>{
+        setSettingsOpen(false);
+        setSummaryRequest(null);
+    },[state.workspace,state.activeKey]);
     const media=document?store.getMedia(document.key):null;
     const provenance=document?.provenance as {kind?:string;source_platform?:string}|undefined;
     const publisher=provenance?.kind==='publisher_transcript';
@@ -77,14 +81,13 @@ function ApplicationContent({store,storageSettings}: {store:AppStore;storageSett
             <nav aria-label="主要导航">
                 <button aria-current={state.workspace === 'discover' ? 'page' : undefined} disabled={state.dirty} onClick={() => navigate('discover')}>添加内容</button>
                 <button aria-current={state.workspace === 'library' ? 'page' : undefined} disabled={state.dirty} onClick={() => navigate('library')}>我的内容 <span>{state.documents.length}</span></button>
-                {document && <button disabled={state.dirty} aria-current={state.workspace === 'read' ? 'page' : undefined} onClick={() => {setSettingsOpen(false);store.select(document.key);}}>继续阅读</button>}
             </nav>
             <div className="sidebar-foot">
                 <div className="app-save-state">
                     <span className={state.save.status === 'saved' ? 'save-indicator visually-hidden' : 'save-indicator'} data-state={state.save.status} role="status">
                         {state.save.status === 'saved' ? '已保存' : state.save.status === 'pending' ? '正在保存…' : '保存未完成'}
                     </span>
-                    {unsaved && <button onClick={() => void store.retry()}>重试保存</button>}
+                    {unsaved && state.save.status !== 'pending' && <button onClick={() => void store.retry()}>重试保存</button>}
                 </div>
                 <ActivityCenter save={state.save} tasks={{total:tasks.total+sourceTasks.total,running:tasks.running+sourceTasks.running,attention:tasks.attention+sourceTasks.attention}} onTaskHost={setTaskHost}/>
                 <Settings store={store} preferences={preferences} open={settingsOpen} onOpenChange={setSettingsOpen} onExportBackup={exportBackup} storageSettings={storageSettings}/>
@@ -95,15 +98,27 @@ function ApplicationContent({store,storageSettings}: {store:AppStore;storageSett
             {state.dirty && <p className="app-message notranslate" translate="no" default-translate="no">请先保存或取消编辑。</p>}
             {state.workspace === 'discover' && <Discover store={store}/>}
 
- {state.workspace === 'library' && <Library store={store} onOpenSource={capture=>{const request=openNotebookSource(store,capture,++navigationId.current);if(request)setNavigationRequest(request);}}/>}
+ {state.workspace === 'library' && <Library store={store}
+    onOpenMatch={(documentKey,cueId,query)=>{
+        const revision=store.getRevision(documentKey);
+        if(store.select(documentKey))setNavigationRequest({id:++navigationId.current,documentKey,cueId,revision,libraryMatch:{query}});
+    }}
+    onOpenSource={capture=>{const request=openNotebookSource(store,capture,++navigationId.current);if(request)setNavigationRequest(request);}}/>}
  {state.workspace === 'read' && document && <SavedSourceMedia key={'saved-media:'+document.key} store={store} documentKey={document.key}/>}
  {state.workspace === 'read' && document && !publisher && <MediaSource key={'media:' + document.key} store={store} documentKey={document.key}/>}
  {state.workspace === 'read' && document?.project_kind==='reading_collection'&&<Collection store={store} document={document}/>}
- {state.workspace === 'read' && document && document.project_kind!=='reading_collection' && <ReaderWorkspace sourcePanel={sourcePanel} sourceStatus={sourceJobsInReader?<div ref={setSourcePanelHost}/>:undefined} chineseScript={preferences.values.chineseScript} resourcePanel={<>{sourceJobsInReader&&<div ref={setProcessingHost}/>}<CleanReadingPanel store={store} documentKey={document.key}/><ReadabilityPanel store={store} documentKey={document.key}/><TranscriptReviewPanel store={store} documentKey={document.key} onLocate={cueId=>setNavigationRequest({id:++navigationId.current,cueId,reviewIssue:true,documentKey:document.key,revision:store.getRevision(document.key)})}/></>} key={'reader:'+document.key} document={document} revision={store.getRevision(document.key)} media={media} initialView={savedView?{documentKey:document.key,...savedView}:undefined} aiReturnRequest={aiReturnRequest} shortcutsEnabled={preferences.values.shortcuts!=='off'} onOpenSummary={()=>setSummaryRequest({id:Date.now(),documentKey:document.key,revision:store.getRevision(document.key)})} onViewChange={view=>readingViews.record(view.documentKey,view.cueId,view.mode,view.speechFrom)} resumePosition={listening?.record} onMediaProgress={(seconds,duration)=>listening?.save(seconds,duration)} saveStatus={state.save.status} onSaveDocument={store.commitDocument} onReadingPosition={() => { }} onDirtyChange={store.setDirty} navigationRequest={navigationRequest} onNavigationHandled={request=>setNavigationRequest(current=>current===request?null:current)} onVisibleSelection={value=>setSelection(previous=>previous?.documentKey===value.key&&previous.exactText&&previous.segments.every(old=>value.cueIds.includes(old.id)&&document.segments.some(cue=>cue.id===old.id&&cue.text===old.text))?previous:previous?.documentKey===value.key&&previous.revision===String(value.revision)&&!previous.exactText&&JSON.stringify(previous.segments.map(cue=>cue.id))===JSON.stringify(value.cueIds)?previous:{documentKey:value.key,revision:String(value.revision),segments:document.segments.filter(cue=>value.cueIds.includes(cue.id))})} onRequestAi={value => {const selection={documentKey:value.key,revision:String(value.revision),exactText:value.text,scope:value.scope,segments:document.segments.filter(cue=>value.cueIds.includes(cue.id))};setSelection(selection);setSelectionRequest({id:++navigationId.current,intent:value.intent||'understand',selection});}}/>}
- {state.workspace === 'read' && document && document.project_kind!=='reading_collection' && <AiPanel key={'ai:'+document.key} store={store} selectionRequest={selectionRequest} onReturnToReading={()=>setAiReturnRequest({id:++navigationId.current,documentKey:document.key})} openRequest={summaryRequest} onNavigate={cueId=>setNavigationRequest({id:++navigationId.current,cueId,documentKey:document.key,revision:store.getRevision(document.key)})} selection={selection?.documentKey === document.key ? selection : null}/>}
- {state.workspace==='read'&&document?.project_kind==='audio_only'&&<details className="recovery-options"><summary>已有字幕？恢复到此原声项目</summary><SubtitleRecovery store={store} targetKey={document.key}/></details>}
+ {state.workspace === 'read' && document && document.project_kind!=='reading_collection' && <ReaderWorkspace
+    subtitleImport={document.project_kind==='audio_only'?<>
+        {!sourceJobsInReader&&<div className="transcription-host" ref={setUploadHost}/>}
+        <ProjectSubtitleImport store={store} documentKey={document.key}/>
+    </>:undefined}
+    sourcePanel={sourcePanel} sourceStatus={sourceJobsInReader?<div ref={setSourcePanelHost}/>:undefined} chineseScript={preferences.values.chineseScript} resourcePanel={document.segments.length>0?<>{sourceJobsInReader&&<div ref={setProcessingHost}/>}<CleanReadingPanel store={store} documentKey={document.key}/><ReadabilityPanel store={store} documentKey={document.key}/><TranscriptReviewPanel store={store} documentKey={document.key} onLocate={cueId=>setNavigationRequest({id:++navigationId.current,cueId,reviewIssue:true,documentKey:document.key,revision:store.getRevision(document.key)})}/></>:undefined} key={'reader:'+document.key} document={document} revision={store.getRevision(document.key)} media={media} initialView={savedView?{documentKey:document.key,...savedView}:undefined} aiReturnRequest={aiReturnRequest} shortcutsEnabled={preferences.values.shortcuts!=='off'} onOpenSummary={()=>{
+        setSelectionRequest(null);
+        setSummaryRequest({id:++navigationId.current,documentKey:document.key,revision:store.getRevision(document.key)});
+    }} onViewChange={view=>readingViews.record(view.documentKey,view.cueId,view.mode,view.speechFrom)} resumePosition={listening?.record} onMediaProgress={(seconds,duration)=>listening?.save(seconds,duration)} saveStatus={state.save.status} onSaveDocument={store.commitDocument} onReadingPosition={() => { }} onDirtyChange={store.setDirty} navigationRequest={navigationRequest} onNavigationHandled={request=>setNavigationRequest(current=>current===request?null:current)} onVisibleSelection={value=>setSelection(previous=>previous?.documentKey===value.key&&previous.exactText&&previous.segments.every(old=>value.cueIds.includes(old.id)&&document.segments.some(cue=>cue.id===old.id&&cue.text===old.text))?previous:previous?.documentKey===value.key&&previous.revision===String(value.revision)&&!previous.exactText&&JSON.stringify(previous.segments.map(cue=>cue.id))===JSON.stringify(value.cueIds)?previous:{documentKey:value.key,revision:String(value.revision),segments:document.segments.filter(cue=>value.cueIds.includes(cue.id))})} onRequestAi={value => {const selection={documentKey:value.key,revision:String(value.revision),exactText:value.text,scope:value.scope,segments:document.segments.filter(cue=>value.cueIds.includes(cue.id))};setSelection(selection);setSelectionRequest({id:++navigationId.current,intent:value.intent||'understand',selection});}}/>}
+ {state.workspace === 'read' && document && document.segments.length>0 && document.project_kind!=='reading_collection' && <AiPanel key={'ai:'+document.key} store={store} selectionRequest={selectionRequest} onReturnToReading={()=>setAiReturnRequest({id:++navigationId.current,documentKey:document.key})} openRequest={summaryRequest} onNavigate={cueId=>setNavigationRequest({id:++navigationId.current,cueId,documentKey:document.key,revision:store.getRevision(document.key)})} selection={selection?.documentKey === document.key ? selection : null}/>}
  <NativeMedia store={store} documentKey={state.workspace==='read'?state.activeKey:null}/>
  <SourceJobsPanel store={store} currentKey={state.workspace==='read'?state.activeKey:null} taskHost={taskHost} panelHost={sourceJobsInReader?sourcePanelHost:undefined} processingHost={processingHost} onTasksChange={setSourceTasks}/>
- <IngestionPanel store={store} currentKey={state.workspace==='read'?state.activeKey:null} taskHost={taskHost} onTasksChange={setTasks}/>
+ <IngestionPanel store={store} currentKey={state.workspace==='read'?state.activeKey:null} taskHost={taskHost} uploadHost={uploadHost} onTasksChange={setTasks}/>
  </main></div>;
 }

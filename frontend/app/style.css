@@ -34,7 +34,10 @@ p{line-height:1.7}
 .react-app{--app-header-height:68px;display:flex;flex-direction:column;min-height:100dvh}
 .react-app>main,.app-sidebar{min-width:0}
 .react-app>main{flex:1}
-.react-app>main:has(.rw-has-player){padding-bottom:180px}
+.react-app>main:has(.rw-has-player){padding-bottom:calc(104px + env(safe-area-inset-bottom))}
+/* Let the last line reach the reading anchor. Keep the space when a pointer
+   pauses following so the text can't move between pointerdown and click. */
+.react-app>main:has(.rw-has-player .rw-cues:not(:empty)){padding-bottom:max(104px + env(safe-area-inset-bottom),75dvh - 200px)}
 .app-sidebar{background:var(--surface)}
 .react-app>.app-sidebar{
   z-index:45;position:sticky;top:0;min-height:var(--app-header-height);display:grid;
@@ -189,19 +192,17 @@ p{line-height:1.7}
 .rw-translation,.rw-player p,.rw-media-unavailable{color:var(--muted)}
 .rw-passage{border-color:var(--reading-edge)}
 .rw-summary-heading h2{font-family:var(--reading-font-family,var(--ui-font));font-size:28px;font-weight:550;letter-spacing:-.035em}
-.react-ai-panel,.remote-media,.ingestion-panel,.native-media-panel{max-width:872px;margin:20px auto 50px;padding:24px 0;border-top:1px solid var(--reading-edge)}
+.react-ai-panel,.remote-media,.native-media-panel{max-width:872px;margin:20px auto 50px;padding:24px 0;border-top:1px solid var(--reading-edge)}
 .react-ai-panel summary{cursor:pointer;font-size:14px}
 .react-ai-panel fieldset{border:0;padding:20px 0;display:flex;gap:18px;flex-wrap:wrap}
 .react-ai-panel label{font-size:13px;display:block;line-height:1.7}
 .react-ai-panel label select,.react-ai-panel label textarea,.react-ai-panel label input:not([type=checkbox]){display:block;margin-top:6px;padding:10px;border:1px solid var(--reading-edge);background:var(--surface);border-radius:3px;max-width:100%}
 .react-ai-panel textarea{width:100%;min-height:80px}
-.react-ai-panel p,.remote-media p,.ingestion-panel p,.ingestion-panel label{font-size:13px;color:var(--muted)}
-.react-ai-panel button,.ingestion-panel button{margin:5px 6px 5px 0;font-size:12px}
-.react-ai-panel h2,.ingestion-panel h2{font-size:21px}
-.react-ai-panel h3,.ingestion-panel h3{font-size:16px}
-.react-ai-panel article,.ingestion-panel article{padding:18px 0;border-bottom:1px solid var(--reading-edge);overflow-wrap:anywhere}
-.ingestion-panel label{display:block}
-.reader-workspace .ingestion-panel{margin:24px 0}
+.react-ai-panel p,.remote-media p{font-size:13px;color:var(--muted)}
+.react-ai-panel button{margin:5px 6px 5px 0;font-size:12px}
+.react-ai-panel h2{font-size:21px}
+.react-ai-panel h3{font-size:16px}
+.react-ai-panel article{padding:18px 0;border-bottom:1px solid var(--reading-edge);overflow-wrap:anywhere}
 .source-download-progress progress{display:block;width:100%;height:6px;accent-color:var(--accent)}
 .source-download-progress p{font-variant-numeric:tabular-nums}
 .native-media-panel{font-size:12px;color:var(--muted)}
@@ -214,7 +215,7 @@ p{line-height:1.7}
 .app-toast[data-tone=error] .toast-icon{background:transparent;color:var(--danger);border:1px solid var(--danger)}
 .app-toast button{flex-shrink:0;display:flex;align-items:center;justify-content:center;width:28px;height:28px;margin:-3px -4px -3px 0;padding:0;border:0;color:var(--muted);font-size:20px}
 @keyframes toast-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-@media(max-width:1100px){.reader-workspace{width:calc(100% - 48px)}.react-ai-panel,.remote-media,.ingestion-panel,.native-media-panel,.recovery-options{margin-inline:40px}}
+@media(max-width:1100px){.reader-workspace{width:calc(100% - 48px)}.react-ai-panel,.remote-media,.native-media-panel,.recovery-options{margin-inline:40px}}
 @media(max-width:760px){
   .react-app{--app-header-height:108px}
   .react-app>.app-sidebar{grid-template-columns:1fr auto;gap:5px;padding-block:8px}
@@ -226,7 +227,7 @@ p{line-height:1.7}
   h1{font-size:36px;letter-spacing:-.06em;margin:25px 0 20px}
   .lede{font-size:13px}
   .reader-workspace{width:calc(100% - 40px);padding:28px 0}
-  .react-ai-panel,.remote-media,.ingestion-panel,.native-media-panel,.recovery-options{margin:20px 22px;padding:22px 0}
+  .react-ai-panel,.remote-media,.native-media-panel,.recovery-options{margin:20px 22px;padding:22px 0}
   .app-message{margin-inline:22px}
   .activity-panel{width:360px;padding:20px}
 }
@@ -293,3 +294,38 @@ p{line-height:1.7}
 .source-job-status p{margin:8px 0}
 .source-job-status progress{width:min(240px,100%);accent-color:var(--accent)}
 .source-job-status button{font-size:13px}
+
+/* Keep the reading toolbar a single row, including on narrow screens. */
+.react-app[data-workspace=read]{--app-header-height:54px}
+.react-app[data-workspace=read]>.app-sidebar{
+  grid-template-columns:auto minmax(0,1fr) auto;
+  padding-block:6px;
+  gap:14px;
+}
+.react-app[data-workspace=read]>.app-sidebar nav{
+  grid-area:1/2;
+  justify-self:start;
+  padding:2px;
+  border-radius:10px;
+}
+.react-app[data-workspace=read]>.app-sidebar nav button{padding-inline:9px;border-radius:8px}
+.react-app[data-workspace=read]>.app-sidebar nav button:hover{background:var(--home-active)}
+.react-app[data-workspace=read] .sidebar-foot{grid-area:1/3}
+@media(max-width:600px){
+  .react-app[data-workspace=read]>.app-sidebar{gap:6px;padding-inline:12px;grid-template-columns:auto minmax(0,1fr)}
+  .react-app[data-workspace=read]>.app-sidebar .app-brand,
+  .react-app[data-workspace=read]>.app-sidebar nav span{display:none}
+  .react-app[data-workspace=read]>.app-sidebar nav{grid-area:1/1}
+  .react-app[data-workspace=read]>.app-sidebar nav button{padding-inline:6px;min-height:36px}
+  .react-app[data-workspace=read] .sidebar-foot{grid-area:1/2;column-gap:9px}
+  .react-app[data-workspace=read] .app-save-state:has(button) .save-indicator{display:none}
+  .react-app[data-workspace=read] .activity-trigger,
+  .react-app[data-workspace=read] .app-settings>summary{gap:5px;min-height:40px}
+  .react-app[data-workspace=read] .reader-workspace{padding-top:18px}
+}
+@media(max-width:370px){
+  .react-app[data-workspace=read] .sidebar-foot:has(.save-indicator:not(.visually-hidden)){column-gap:4px}
+  .react-app[data-workspace=read] .sidebar-foot:has(.save-indicator:not(.visually-hidden)) .app-settings>summary svg,
+  .react-app[data-workspace=read] .save-indicator[data-state=pending]::before{display:none}
+  .react-app[data-workspace=read] .app-save-state>button{padding-inline:4px;white-space:nowrap}
+}

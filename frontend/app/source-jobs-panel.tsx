@@ -7,7 +7,7 @@ import type {Document} from './contracts';
 import {attachTranscript} from './attach-transcript';
 import {mergeAlignmentCandidate} from '@coconut/shared/source-alignment.js';
 import {restoreSourceMedia} from './source-media';
-import {ReadingReviewChoice,useReadingReviewChoice} from './reading-review-choice';
+import {TranscriptionAction} from './transcription-action';
 import {queueReadingReview,rememberReadingReview,reportReadingReviewSubmission} from './reading-review-state';
 // @ts-expect-error Shared source ownership contract also runs on the server.
 import {sourceMediaIdentity} from '@coconut/shared/source-media.js';
@@ -28,7 +28,7 @@ async function digest(text:string){return Array.from(new Uint8Array(await crypto
 export function SourceJobsPanel({store,currentKey,taskHost,panelHost,processingHost,onTasksChange}:{store:AppStore;currentKey:string|null;taskHost?:HTMLElement|null;panelHost?:HTMLElement|null;processingHost?:HTMLElement|null;onTasksChange:(tasks:TaskOverview)=>void}){
  const connection=()=>{const client=(window as any).CoconutClientCapabilities;return {enabled:client?.allows('sourceJobs')===true,generation:client?.generation||0,identity:client?.identity(),libraryId:client?.current?.libraryId};};
  const [client,setClient]=useState(connection),enabled=client.enabled;
- const [jobs,setJobs]=useState<Job[]>([]),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[consent,setConsent]=useState(false),[available,setAvailable]=useState(false);
+ const [jobs,setJobs]=useState<Job[]>([]),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const [captionChoice,setCaptionChoice]=useState('');
  const refreshCurrent=useRef<((document?:boolean)=>void)|null>(null);
  const [alignmentPreview,setAlignmentPreview]=useState<{id:string;aligned:number;total:number;state:string}|null>(null);
@@ -37,11 +37,9 @@ export function SourceJobsPanel({store,currentKey,taskHost,panelHost,processingH
  const saving=Boolean(saveState.save.unsaved),dirty=saveState.dirty;
  const autoAccepted=useRef(new Set<string>()),autoQueued=useRef(new Set<string>());
  const canTranscribe=doc?.project_kind==='audio_only'&&doc.segments.length===0;
- const reviewChoice=useReadingReviewChoice(enabled&&canTranscribe);
- const optedProvider=reviewChoice.checked?reviewChoice.provider:false;
  useEffect(()=>{const changed=()=>{generation.current++;setClient(connection());};window.addEventListener('coconut-client-changed',changed);return()=>window.removeEventListener('coconut-client-changed',changed);},[]);
  useEffect(()=>{
-  const version=++generation.current;setAlignmentPreview(null);setJobs([]);setConsent(false);setAvailable(false);setMessage('');setBusy(false);if(!enabled||!currentKey)return;
+  const version=++generation.current;setAlignmentPreview(null);setJobs([]);setMessage('');setBusy(false);if(!enabled||!currentKey)return;
   const attachment=new AbortController();
   let active=true,connected=false,running=false,queued=false,wantsDocument=true,completedDownload='',adoptedRevision=0;
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -94,10 +92,6 @@ export function SourceJobsPanel({store,currentKey,taskHost,panelHost,processingH
    events.onerror=()=>{if(connected){connected=false;refreshSoon(true);}};
   }
   void refresh();
-  if(store.getDocument(currentKey)?.project_kind==='audio_only')void request('api/v1/ingestions/capabilities').then(data=>{
-   const latest=store.getDocument(currentKey);
-   if(active&&generation.current===version&&latest?.project_kind==='audio_only'&&!latest.segments.length){setAvailable(data.transcription?.available===true);if(data.transcription?.available!==true)setMessage(data.transcription?.message||'转写执行器尚未就绪');}
-  }).catch(()=>{});
   return()=>{active=false;attachment.abort();events?.close();clearTimeout(timer);refreshCurrent.current=null;generation.current++;};
  },[enabled,client.generation,client.identity,currentKey,source,store]);
  useEffect(()=>{if(!saveState.dirty&&!saveState.save.unsaved)refreshCurrent.current?.();},[saveState.dirty,saveState.save.unsaved]);
@@ -128,12 +122,12 @@ export function SourceJobsPanel({store,currentKey,taskHost,panelHost,processingH
  },[canTranscribe,enabled,currentKey,busy,jobs,media?.identity,store,saving,dirty]);
  if(!enabled||!doc||!currentKey||!doc.podcast_source&&!videoSource(doc)&&!media?.identity?.startsWith('source-media-sha256:')&&!jobs.length)return null;
  async function run(action:()=>Promise<void>){if(busy)return;const version=generation.current;setBusy(true);setMessage('');try{await action();}catch(error){if(generation.current===version)setMessage(error instanceof Error?error.message:String(error));}finally{if(generation.current===version)setBusy(false);}}
- const create=(kind:'download'|'transcribe'|'align')=>run(async()=>{
+ const create=(kind:'download'|'transcribe'|'align',optedProvider:string|false=false)=>run(async()=>{
   const key=currentKey!,original=store.getDocument(key),version=generation.current;
   const saved=await store.flush();if(!saved.ok||!original||store.getDocument(key)!==original)throw Error('请先确认来源项目已保存');
   const sourceHash=await digest(source);if(generation.current!==version||!connection().enabled||connection().identity!==client.identity)throw Error('所连接的书架或项目已变化，请重新确认');
   const data=await request('api/v1/source-jobs',{protocolVersion:1,libraryId:client.libraryId,key,source:sourceHash,operation_id:crypto.randomUUID(),kind,consent:true,...(kind==='download'?{}:{saveResult:true}),...(kind==='transcribe'?{after_transcription_review:optedProvider}:{})});
-  if(generation.current!==version)return;setJobs(previous=>[data.job,...previous.filter(job=>job.id!==data.job.id)]);setConsent(false);refreshCurrent.current?.();
+  if(generation.current!==version)return;setJobs(previous=>[data.job,...previous.filter(job=>job.id!==data.job.id)]);refreshCurrent.current?.();
  });
  const action=(job:Job,command:'cancel'|'retry',options?:{language?:string;track?:string})=>run(async()=>{const version=generation.current;const data=await request('api/v1/source-jobs/'+job.id+'/'+command,{protocolVersion:1,...options});if(data.job?.id!==job.id||data.job?.kind!==job.kind||data.job?.source!==job.source)throw Error('来源任务回执身份不匹配');if(generation.current===version){setJobs(previous=>previous.map(value=>value.id===job.id?data.job:value));setCaptionChoice('');refreshCurrent.current?.();}});
  const accept=(job:Job)=>run(async()=>{
@@ -190,11 +184,14 @@ export function SourceJobsPanel({store,currentKey,taskHost,panelHost,processingH
       <p role={recognition.state==='failed'?'alert':'status'}>{recognition.error||phaseLabel(recognition.phase)||labels[recognition.state]}</p>
       {['failed','interrupted','cancelled'].includes(recognition.state)&&<button disabled={busy} onClick={()=>void action(recognition,'retry')}>重试转写</button>}
     </div>}
-    {canTranscribe&&media?.identity?.startsWith('source-media-sha256:')&&!transcriptions.length&&(!captions||!['running','queued'].includes(captions.state))&&<>
-      <ReadingReviewChoice value={reviewChoice} when="转录后" disabled={busy}/>
-      <label><input type="checkbox" checked={consent} onChange={event=>setConsent(event.target.checked)}/>使用本机已配置模型</label>
-      <button disabled={busy||!consent||!available} onClick={()=>void create('transcribe')}>生成文字稿</button>
-    </>}
+    {canTranscribe&&media?.identity?.startsWith('source-media-sha256:')&&!transcriptions.length&&(!captions||!['running','queued'].includes(captions.state))&&
+      <TranscriptionAction key={currentKey+':'+media.identity} title={doc.title} busy={busy}
+        check={async()=>{
+          const data=await request('api/v1/ingestions/capabilities');
+          return data.transcription?.available===true?null:data.transcription?.message||'本机识别服务暂不可用。';
+        }}
+        onConfirm={provider=>void create('transcribe',provider)}/>}
+
     {message&&<p role="status">{message}</p>}
  </section>;
  return <>

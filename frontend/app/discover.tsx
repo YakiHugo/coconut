@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {saveSourceMedia} from './source-media';
+import {useLocalImport} from './local-import';
 import {acquireAndTranscribe,useCombinedCapability} from './combined-source';
 import {acquireSourceAudio} from './source-acquisition';
-import {useOwnedPicker} from '../native-shell/owned-picker-hook';
 import {ChoicePicker} from '../reader-workspace/controls';
 import {episodeMetadata,filterEpisodes} from './episode-browser';
 import type { AppStore } from './store';
@@ -17,7 +16,7 @@ import {parseSourceLink} from './source-link';
 import {resolveEpisodeLink} from './episode-link';
 import {useToast} from './toast';
 import {CoconutWordmark, RecentTranscripts} from './discover-home';
-import { ingest, inspectFile, type Episode, type Ingestion } from './ingestion';
+import { ingest, type Episode, type Ingestion } from './ingestion';
 import {canonicalVideoFallback as canonicalVideo,videoSourceProject,videoAudioFallback,type VideoAudioFallback} from './video-audio';
 
 function isPublisherTranscript(doc:Document) {
@@ -40,9 +39,7 @@ export function Discover({ store }: {
     const {url,episodeQuery,episodeLimit,selection,receipt,tracks,error,language,languageChoices,languageRequired,lossReviewed}=session;
     const filteredEpisodes=filterEpisodes(selection?.episodes||[],episodeQuery),visibleEpisodes=filteredEpisodes.slice(0,episodeLimit);
     const diagnostics=captionDiagnostics(receipt?.diagnostics),lossPending=!!receipt&&hasCaptionLoss(diagnostics)&&!lossReviewed;
-    const [candidate,setCandidateState]=useState<{file:File;inspected:Awaited<ReturnType<typeof inspectFile>>;keys:string[]}|null>(null);
     const [busy,setBusyState]=useState(false),[review,setReview]=useState<{key:string;revision:number}|null>(null),[attaching,setAttaching]=useState(false);
-    const [pendingMedia,setPendingMedia]=useState<{document:NonNullable<ReturnType<AppStore['getDocument']>>;file:File;media:ReturnType<AppStore['getMedia']>;sourceFile:ReturnType<AppStore['getFile']>}|null>(null);
     const [failure,setFailure]=useState<{diagnostic:CaptionFailureDiagnostic|null;original:string|null;audio?:VideoAudioFallback|null}|null>(null);
     const parsedLink = parseSourceLink(url);
     const reviewChoice=useReadingReviewChoice(!!parsedLink);
@@ -57,14 +54,19 @@ export function Discover({ store }: {
     const content=ingestionDocument(receipt),matches=content?matchingSourceDocuments(store.getSnapshot().documents,content):[];
     const mounted=useRef(true);
     useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
-    const owner = useRef<AbortController | null>(null), fileInput = useRef<HTMLInputElement>(null);
-    const picker=useOwnedPicker({scope:'raw-media',setActivity:store.setActivity,reason:'正在选择原声文件'});
-    const sourceState=useRef({busy:false,candidate:false});
-    const syncActivity=()=>store.setActivity('source',sourceState.current.busy||sourceState.current.candidate?'正在读取来源或核对候选原文件':null);
-    const setBusy=(value:boolean)=>{sourceState.current.busy=value;syncActivity();setBusyState(value);};
-    const setCandidate=(value:typeof candidate)=>{sourceState.current.candidate=!!value;syncActivity();setCandidateState(value);};
-    const cancelSource = () => { setFailure(null); setCandidate(null);store.invalidateMedia(); owner.current?.abort(); owner.current = null; setBusy(false); };
-    const cancel=()=>{picker.controller.retire();cancelSource();};
+    const owner = useRef<AbortController | null>(null);
+    const sourceState=useRef({busy:false});
+    const setBusy=(value:boolean)=>{
+        sourceState.current.busy=value;
+        store.setActivity('source',value?'正在读取来源':null);
+        setBusyState(value);
+    };
+    const localImport=useLocalImport(store,busy||attaching,()=>{
+        setFailure(null);setReview(null);updateSession({receipt:null,attempt:null,error:'',languageRequired:false});
+    });
+    const cancel=()=>{
+        localImport.retire();setFailure(null);store.invalidateMedia();owner.current?.abort();owner.current=null;setBusy(false);
+    };
     useEffect(()=>()=>store.setActivity('source',null),[store]);
     useEffect(()=>{const retire=()=>{if(owner.current){owner.current.abort();owner.current=null;const value={...sessionRef.current,error:'读取已暂停。可重试上次读取。'};sessionRef.current=value;saveDiscoverySession(store,value);}};window.addEventListener('pagehide',retire);return()=>{window.removeEventListener('pagehide',retire);retire();};},[store]);
     const downloadPublisherAudio=(doc:Document)=>{
@@ -175,16 +177,6 @@ export function Discover({ store }: {
         }catch(error){if(owner.current===controller&&!controller.signal.aborted){setFailure({diagnostic:null,original:fallback.url});setError(error instanceof Error?error.message:'公开媒体未完成。');}}
         finally{if(combinedStop.current===stop)combinedStop.current=null;if(owner.current===controller){owner.current=null;setBusy(false);}}
     };
-    const retryMedia=async()=>{
-        if(!pendingMedia||busy||attaching)return;
-        const {document:doc,file}=pendingMedia;
-        if(store.getDocument(doc.key)!==doc||store.getFile(doc.key)!==pendingMedia.sourceFile||store.getMedia(doc.key)!==pendingMedia.media){setError('项目或原声已变化，旧下载未覆盖；请打开项目核对。');return;}
-        cancel();const controller=new AbortController();owner.current=controller;setBusy(true);setError('');
-        try{await saveSourceMedia(store,doc.key,file,controller.signal);if(owner.current!==controller||controller.signal.aborted)return;
-            setPendingMedia(null);owner.current=null;setBusy(false);updateSession({receipt:null,attempt:null,error:''});store.select(doc.key);
-        }catch(error){if(owner.current===controller&&!controller.signal.aborted)setError(error instanceof Error?error.message:'原声尚未保存。');}
-        finally{if(owner.current===controller){owner.current=null;setBusy(false);}}
-    };
     const changeURL=(value:string)=>{cancel();setReview(null);updateSession({url:value,episodeQuery:'',episodeLimit:20,selection:null,tracks:{},receipt:null,attempt:null,error:'',language:'',languageChoices:[],languageRequired:false,lossReviewed:false});};
     const submitLink=(combined=false)=>{
         const parsed=parseSourceLink(sessionRef.current.url);
@@ -219,71 +211,23 @@ export function Discover({ store }: {
         }catch(error){if(mounted.current)setError(error instanceof Error?error.message:'文字稿未能接入，原项目保留');}
         finally{store.setActivity('source-attach',null);if(mounted.current)setAttaching(false);}
     };
-    const openFile = async (file: File,current:()=>boolean) => {
-        cancelSource();setReview(null);updateSession({receipt:null,attempt:null,error:''});
-        const controller = new AbortController();
-        owner.current = controller;
-        setBusy(true);
-        setError('');
-        setCandidate(null);
-        try {
-            const inspected = await inspectFile(file);
-            if (owner.current !== controller||!current())
-                return;
-            const existing = store.getSnapshot().documents.filter(doc => (doc.local_media_source as {
-                fingerprint?: string;
-            } | undefined)?.fingerprint === inspected.source.fingerprint);
-            if (existing.length > 0) {setCandidate({file,inspected,keys:existing.map(doc=>doc.key)});return;}
-            const doc = store.addDocument({ project_kind: 'audio_only', title: file.name, local_media_source: inspected.source, segments: [] },{select:false});
-            if (!doc || owner.current !== controller)return;
-            setPendingMedia({document:doc,file,media:store.getMedia(doc.key),sourceFile:store.getFile(doc.key)});
-            await saveSourceMedia(store,doc.key,file,controller.signal);
-            if(owner.current!==controller||controller.signal.aborted)return;
-            setPendingMedia(null);owner.current=null;setBusy(false);store.select(doc.key);
-            store.setMessage('原声已保存。');
-        }
-        catch (error) {
-            if (owner.current === controller)
-                setError(error instanceof Error ? error.message : '文件无法打开');
-        }
-        finally {
-            if (owner.current === controller) {
-                owner.current = null;
-                setBusy(false);
-            }
-            if (fileInput.current)
-                fileInput.current.value = '';
-        }
-    };
-    const chooseCandidate=async(key:string|null)=>{
-        if(!candidate||sourceState.current.busy)return;const {file,inspected}=candidate;const existing=key?store.getDocument(key):null;
-        if(key&&(!existing||(existing.local_media_source as {fingerprint?:string})?.fingerprint!==inspected.source.fingerprint)){setError('候选项目已变化，请重新打开文件。');setCandidate(null);return;}
-        if(store.getSnapshot().dirty)return;
-        const doc=existing||store.addDocument({project_kind:'audio_only',title:file.name,local_media_source:inspected.source,segments:[]},{select:false});if(!doc)return;
-        setCandidate(null);const controller=new AbortController();owner.current=controller;setBusy(true);setPendingMedia({document:doc,file,media:store.getMedia(doc.key),sourceFile:store.getFile(doc.key)});
-        try{await saveSourceMedia(store,doc.key,file,controller.signal);if(owner.current!==controller||controller.signal.aborted)return;setPendingMedia(null);owner.current=null;setBusy(false);store.select(doc.key);}
-        catch(error){if(owner.current===controller)setError(error instanceof Error?error.message:'原声尚未保存');}
-        finally{if(owner.current===controller){owner.current=null;setBusy(false);}}
-    };
     return <section className="discover" aria-labelledby="discover-title">
   <div className="discover-hero">
   <CoconutWordmark/>
   <form className="source-composer" onSubmit={event => {event.preventDefault();submitLink();}} aria-busy={busy}>
     <label className="visually-hidden" htmlFor="source-url">播客或视频链接</label>
     <div className="source-row">
-      <button className="source-add" aria-label="打开音频或视频文件" data-native-command="open-local-media" type="button" disabled={busy||attaching} onClick={() => {if(store.closeSnapshot().nonContentReasons.length)return;store.invalidateMedia();const captured=store.getSnapshot();picker.controller.begin(fileInput.current,()=>{const value=store.getSnapshot();return value.workspace===captured.workspace&&value.activeKey===captured.activeKey&&value.documents===captured.documents;});}}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span className="visually-hidden">打开音频或视频文件</span></button>
+      <button className="source-add" aria-label="打开音频或视频文件" data-native-command="open-local-media" type="button" disabled={busy||attaching} onClick={localImport.pickMedia}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span className="visually-hidden">打开音频或视频文件</span></button>
       <input id="source-url" disabled={attaching} type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={8192} value={url} onChange={event=>changeURL(event.target.value)} onPaste={event=>{const text=event.clipboardData.getData('text'),parsed=parseSourceLink(text);if(parsed){event.preventDefault();changeURL(parsed.url);}}} placeholder="粘贴播客或视频链接…"/>
       {parsedLink&&<span className="source-kind">{parsedLink.label}</span>}
       {busy?<button className="source-submit source-stop" type="button" aria-label="取消读取" onClick={event=>{event.preventDefault();const combined=combinedStop.current;if(combined)combined.cancel=true;cancel();setError(combined?'已停止等待，请在来源任务中核对取消状态。':'读取已取消。可重试上次读取。');}}><span aria-hidden="true"/><span className="visually-hidden">取消读取</span></button>:<button className="source-submit" disabled={!url.trim()||attaching} type="submit" aria-label="打开链接"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button>}
     </div>
-    <input key={picker.inputKey} ref={fileInput} type="file" accept="audio/*,video/*" hidden onChange={event => {const input=event.currentTarget,file=input.files?.[0];void picker.controller.accept(input,async({current})=>{if(file&&current())await openFile(file,current);});}}/>
     {busy&&<div className="source-hint"><span role="status" className="source-progress"><span aria-hidden="true"/>正在读取来源…</span></div>}
     <ReadingReviewChoice value={reviewChoice} when="取得文字稿后" disabled={busy||attaching}/>
     {combinedAvailable&&<button type="button" disabled={busy||attaching||!parsedLink} onClick={()=>submitLink(true)}>获取原声并转录</button>}
   </form>
+  {localImport.view}
   </div>
-  {pendingMedia&&<section aria-label="原声保存待完成"><p>项目已创建，原声尚未保存。离开本页后需重新关联原文件。</p><button disabled={busy||attaching} onClick={()=>void retryMedia()}>重试保存已下载原声</button><button disabled={busy||attaching} onClick={()=>{cancel();store.select(pendingMedia.document.key);}}>打开已创建的项目</button></section>}
-  {candidate&&<section aria-label="核对原声项目"><h2>核对原声来源</h2><p>文件采样与已有项目相同，请核对是否为同一原声。</p>{candidate.keys.map(key=><button key={key} onClick={()=>chooseCandidate(key)}>关联到 {store.getDocument(key)?.title||key}</button>)}<button onClick={()=>chooseCandidate(null)}>作为新原声项目打开</button><button onClick={()=>setCandidate(null)}>取消关联</button></section>}
   {error&&!busy&&!languageRequired&&<section className="source-feedback caption-failure" data-tone={interrupted?'info':'error'} aria-label={failure&&(failure.diagnostic||failure.original)?'本次字幕读取结果':'来源读取结果'}>
     <div className="source-feedback-heading"><span className="source-feedback-icon" aria-hidden="true">{interrupted?'·':'!'}</span><div><h2>{interrupted?error.split('。')[0]:captionFailureTitle(failure?.diagnostic||null)}</h2>{subtitleTokenRequired&&<p>{failure?.audio?'字幕读取需要额外令牌，可单独检查公开原声。':'可前往原站查看或导入已有字幕。'}</p>}</div></div>
     <div className="source-actions">{session.attempt&&!subtitleTokenRequired&&<button type="button" onClick={()=>void request(session.attempt!)}>重试上次读取{session.attempt.episode?'：'+session.attempt.episode.title:''}</button>}{failure?.original&&<a href={failure.original} target="_blank" rel="noopener noreferrer">打开原站</a>}</div>

@@ -30,11 +30,11 @@ try{
  await expect(page.locator('[data-source-id="a"]')).toHaveText(original.segments[0].text);
  await page.getByRole('tab',{name:'精读稿',exact:true}).click();
  assert.equal(library.get(original.key).document.reading_cleanup,undefined);
- await page.getByRole('button',{name:'来源与整理',exact:true}).click();
+ await page.getByRole('button',{name:'本篇工具',exact:true}).click();
  await page.getByRole('button',{name:'文字整理',exact:true}).click();
  const start=page.getByRole('button',{name:'整理口语与断句',exact:true});await expect(start).toBeEnabled();await start.click();
  await expect(page.getByText('整理结果已保存',{exact:false})).toBeVisible({timeout:30000});
- await page.getByRole('button',{name:'关闭来源与整理',exact:true}).click();
+ await page.getByRole('button',{name:'关闭本篇工具',exact:true}).click();
  const source=page.locator('[data-source-id="a"]');
  await expect(source).toHaveAttribute('data-cleanup-applied','true');
  await expect(page.getByRole('button',{name:/^(精简口语|保留口语)$/})).toHaveCount(0);

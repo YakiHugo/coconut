@@ -43,7 +43,7 @@ export async function audioFirstBrowser({browser,width,directory,output}){
   const trackChoice=episode().getByRole('combobox');await expect(trackChoice).toContainText('默认：en · text/vtt');await expect(audioFirst()).toBeEnabled();
   const missing=page.locator('.episode-list article').filter({has:page.getByRole('heading',{name:'Authored episode without audio',exact:true})});await expect(missing.getByRole('button',{name:'先听原声',exact:true})).toBeDisabled();await expect(missing).toContainText('未提供可用的公开原声');await screenshot('choice');
   // Selecting a known-bad track does not make audio-first fetch that track.
-  await chooseTrack();await audioFirst().click();await expect(page.getByRole('heading',{name:'先播放原文件',exact:true})).toBeVisible();await saved();
+  await chooseTrack();await audioFirst().click();await expect(page.getByRole('heading',{name:'暂无文字稿',exact:true})).toBeVisible();await saved();
   assert.deepEqual(fixture.counts,{feed:1,transcript:0,media:0});const opened=requests.findLast(request=>request.path==='/api/v1/ingestions').body;assert.equal(opened.intent,'media_only');assert.equal(opened.episode.transcript_url,undefined);await expect(page.locator('audio')).toHaveCount(0);await noPlayback();
   // Authored fixture sidecars persist even though the reader no longer edits them.
   const projectNote=page.locator('.rw-project-note'),noteInput=page.getByRole('textbox',{name:'项目笔记',exact:true});
@@ -51,7 +51,7 @@ export async function audioFirstBrowser({browser,width,directory,output}){
   let docs=await backup(),original={...docs[0],project_note:'Keep this audio-first project note',timestamp_bookmarks:[{id:'authored-eight',time:8,note:'Keep this eight-second bookmark'}]};assert.equal(docs.length,1);assert.equal(original.project_kind,'audio_only');assert.equal(original.podcast_source.media_url,audioFirstMedia);assert.equal(original.segments.length,0);
   const current=await fetch(origin+'/api/v1/library/document?protocolVersion=1&key='+encodeURIComponent(original.key)).then(response=>response.json());
   const seeded=await fetch(origin+'/api/v1/library/batch',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({protocolVersion:2,epoch:status.epoch,commands:[{action:'put',key:original.key,receiptKey:'authored-audio-sidecars',expected:current.record.token,expectedIdentity:current.record.identity,document:original}]})});assert.equal(seeded.status,200,await seeded.text());
-  await page.reload();expectedPlays=0;await expect(page.getByRole('heading',{name:'先播放原文件',exact:true})).toBeVisible();assert.deepEqual(await backup(),[original]);assert.deepEqual(fixture.counts,{feed:1,transcript:0,media:0});await noPlayback();
+  await page.reload();expectedPlays=0;await expect(page.getByRole('heading',{name:'暂无文字稿',exact:true})).toBeVisible();assert.deepEqual(await backup(),[original]);assert.deepEqual(fixture.counts,{feed:1,transcript:0,media:0});await noPlayback();
   // Failure and cancellation are exercised before any asset has been saved;
   // an existing durable copy must not be deleted merely to expose this button.
   const beforeFailures={...fixture.counts};fixture.state.failMedia=true;await loadMedia().click();await expect(page.locator('.remote-media [role="status"]')).toContainText('原声下载未完成');await expect(page.locator('audio')).toHaveCount(0);assert.deepEqual(await backup(),[original]);fixture.state.failMedia=false;

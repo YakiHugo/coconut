@@ -95,7 +95,7 @@ try{
  const doc={...initial[0],project_note:'Authored durable packaged React note',timestamp_bookmarks:[{id:'authored-four',time:4,note:'Authored packaged four-second bookmark'}]};
  const current=await fetch(origin+'/api/v1/library/document?'+new URLSearchParams({protocolVersion:'1',key:doc.key})).then(response=>response.json());
  const seeded=await fetch(origin+'/api/v1/library/batch',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({protocolVersion:2,epoch:libraryIdentity.epoch,commands:[{action:'put',key:doc.key,receiptKey:'authored-packaged-sidecars',expected:current.record.token,expectedIdentity:current.record.identity,document:doc}]})});assert.equal(seeded.status,200,await seeded.text());
- await close();await launch(executable,profile,configuration.version);await page.getByRole('button',{name:'继续阅读',exact:true}).click();await saved();
+ await close();await launch(executable,profile,configuration.version);await page.getByRole('button',{name:'打开原声',exact:true}).click();await saved();
  const portable=await backup();assert.deepEqual(portable.documents,[doc]);assert.equal(doc.project_kind,'audio_only');assert.equal(doc.segments.length,0);assert.equal(doc.ai_answers?.length||0,0);assert.ok(!JSON.stringify(portable).includes(temp));assert.ok(!JSON.stringify(portable).includes('/api/local-media/'));
  assert.deepEqual(sourceMediaWrites,[{key:doc.key,name:'authored-react.wav',type:'audio/wav',size:expectedWav.length,sha256:createHash('sha256').update(expectedWav).digest('hex')}]);
  // Inspect the durable native receipt without including private file fields in diagnostics.
@@ -105,7 +105,7 @@ try{
  canonicalNativeOwnerVerified=nativeManifest.version===1&&nativeManifest.records.length===1&&!!nativeOwner&&nativeOwner.library===libraryIdentity.mediaLibraryIdentity&&nativeOwner.epoch===canonicalRecord.record?.identity?.lifetime&&Number.isSafeInteger(nativeOwner.epoch)&&nativeOwner.epoch>0;
  assert.equal(canonicalNativeOwnerVerified,true,'Remembered native owner must match the canonical library binding and durable document lifetime');
  await screenshot('react-packaged-reading.png');pass('Authored notes and bookmarks persist with native file ownership and actual portable JSON download');
- stage='dirty_native_close_and_menu_guard';await page.locator('.recovery-options > summary').click();const recovery=page.locator('.recovery-options .subtitle-recovery');await recovery.locator(':scope > summary').click();await recovery.getByRole('button',{name:'补充到当前原声项目（重新核对）',exact:true}).click();
+ stage='dirty_native_close_and_menu_guard';await page.getByRole('button',{name:'给本篇添加字幕',exact:true}).click();const recovery=page.locator('.local-import-dialog');await recovery.getByRole('button',{name:'粘贴字幕',exact:true}).click();
  const draft=recovery.getByRole('textbox',{name:'粘贴带完整起止时间的字幕',exact:true}),draftText='1\n00:00:00,000 --> 00:00:02,000\nAuthored packaged draft must survive cancel.\n';
  await draft.fill(draftText);assert.equal(await page.evaluate(()=>window.coconutPrepareClose('inspect').safe),false);assert.equal(await page.evaluate(()=>window.coconutPrepareUpdate()),false);
  const beforeChooser=chooserCount;assert.equal(await menu('open-local-media'),false);assert.equal(await menu('import-transcript'),false);assert.equal(chooserCount,beforeChooser);await expect(draft).toHaveValue(draftText);

@@ -30,7 +30,11 @@ try{
  ({context,page}=await login(390));await openProject(page);await expect(page.locator('audio')).toHaveAttribute('src',/api\/v1\/source-media\/content/,{timeout:15000});
  const previousURL=await page.locator('audio').getAttribute('src');await page.locator('.activity-trigger').click();await page.getByRole('button',{name:'重新获取原声',exact:true}).click();await expect.poll(()=>page.locator('audio').getAttribute('src')).not.toBe(previousURL);assert.equal((await context.request.get(new URL(await page.locator('audio').getAttribute('src'),origin).href)).status(),200);
  await page.getByRole('button',{name:'关闭任务与状态',exact:true}).click();
- await page.getByLabel('使用本机已配置模型').check();await page.getByRole('button',{name:'生成文字稿',exact:true}).click();await expect.poll(()=>uploads).toBe(1);
+ await page.getByRole('button',{name:'生成文字稿',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'本机转录'});
+ await expect(confirmation.getByText(/使用本机已配置的模型/)).toBeVisible();
+ assert.equal(uploads,0,'checking the service does not start transcription');
+ await confirmation.getByRole('button',{name:'开始转录',exact:true}).click();await expect.poll(()=>uploads).toBe(1);
  finishTranscription();
  await expect(page.getByText('Authored speech for browser acceptance',{exact:true}).first()).toBeVisible();
  await expect(page.getByRole('button',{name:'将文字稿接入原项目',exact:true})).toHaveCount(0);

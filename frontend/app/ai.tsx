@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {createAiRequest} from './ai-request';
 import { createAiController } from '../ai-workspace/controller';
 import { AiWorkspace } from '../ai-workspace/workspace';
+import { SummaryConfirmation } from '../ai-workspace/summary-confirmation';
+import '../ai-workspace/summary-confirmation.css';
 import type { AiSelection } from '../ai-workspace/contracts';
 import type { AppStore } from './store';
 import type { Document } from './contracts';
@@ -15,8 +17,9 @@ export function AiPanel({ store, selection, openRequest, onNavigate, selectionRe
     onNavigate:(cueId:string)=>void;
 }) {
     const navigation=useRef(onNavigate);navigation.current=onNavigate;
-    const [open,setOpen]=useState(false),[focusRequest,setFocusRequest]=useState(0);
-    const panel=useRef<HTMLDetailsElement|null>(null),handledSelection=useRef(0);
+    const [open,setOpen]=useState(false),[confirmSummary,setConfirmSummary]=useState(false);
+    const [focusRequest,setFocusRequest]=useState<'workspace'|'tasks'|null>(null);
+    const panel=useRef<HTMLDetailsElement|null>(null),handledSelection=useRef(0),handledSummary=useRef(0);
     const [controller] = useState(() => {
         const runtime = window as any;
         return createAiController({ core: runtime.Coconut, summary: runtime.CoconutSummary, tasks: runtime.CoconutTasks, document: () => store.getDocument(), documents: () => [...store.getSnapshot().documents], getRevision: store.getRevision,
@@ -29,14 +32,33 @@ export function AiPanel({ store, selection, openRequest, onNavigate, selectionRe
     useEffect(()=>{store.setActivity('ai',snapshot.busy?'AI 请求仍在进行':null);return()=>store.setActivity('ai',null);},[store,snapshot.busy]);
     const dirty = snapshot.hasDirtyDrafts;
     useEffect(() => { store.setDirty(dirty, 'ai'); return () => store.setDirty(false, 'ai'); }, [store, dirty]);
-    useEffect(() => { controller.setDocument(document, String(revision), selection); }, [controller, document, revision, selection]);
+    useEffect(() => { controller.setDocument(document, String(revision), confirmSummary?null:selection); }, [controller, document, revision, selection, confirmSummary]);
     useEffect(() => { const changed = () => controller.connectionChanged(), hidden = () => { controller.connectionChanged(); controller.clearTransientError(); }; window.addEventListener('coconut-client-changed', changed); window.addEventListener('offline', changed); window.addEventListener('pagehide', hidden); return () => { window.removeEventListener('coconut-client-changed', changed); window.removeEventListener('offline', changed); window.removeEventListener('pagehide', hidden); controller.dispose(); }; }, [controller]);
-    useEffect(()=>{if(openRequest&&document?.key===openRequest.documentKey&&revision===openRequest.revision)setOpen(true);},[openRequest]);
+    useEffect(()=>{
+        if(!openRequest||handledSummary.current===openRequest.id||document?.key!==openRequest.documentKey||revision!==openRequest.revision)return;
+        handledSummary.current=openRequest.id;
+        controller.prepareSummary();
+        const current=controller.getSnapshot();
+        if(!current.busy&&!current.answers.some(answer=>answer.purpose==='summary')){
+            setConfirmSummary(true);
+            return;
+        }
+        setOpen(true);
+        setFocusRequest('workspace');
+    },[openRequest,document,revision,controller]);
+    useEffect(()=>{
+        if(confirmSummary&&!snapshot.busy&&!snapshot.unsavedContent&&snapshot.answers.some(answer=>answer.purpose==='summary'))setConfirmSummary(false);
+    },[confirmSummary,snapshot.busy,snapshot.unsavedContent,snapshot.answers]);
+    function closeConfirmation(){
+        if(snapshot.busy)controller.commands.stop();
+        else controller.commands.consent(false);
+        setConfirmSummary(false);
+    }
     useEffect(()=>{
         const request=selectionRequest;if(!request||handledSelection.current===request.id||request.selection!==selection||request.selection.documentKey!==document?.key||request.selection.revision!==String(revision))return;
         handledSelection.current=request.id;
         controller.commands.configure({purpose:'question',execution:'foreground',question:request.intent==='translate'?'请只将所选原文翻译为目标语言。其余原文只作上下文，不要翻译未选中的内容。':'请结合上下文解释所选原文的意思，说明关键概念；若依据不足，请明确指出。'});
-        setOpen(true);setFocusRequest(request.id);
+        setOpen(true);setFocusRequest('workspace');
     },[selectionRequest,selection,document,revision,controller]);
     useEffect(()=>{
         if(!open||!focusRequest)return;
@@ -44,8 +66,11 @@ export function AiPanel({ store, selection, openRequest, onNavigate, selectionRe
         // retires; focusing during that commit can leave keyboard focus on body.
         const frame=window.requestAnimationFrame(()=>{
             if(!panel.current?.open)return;
-            panel.current.scrollIntoView?.({block:'start'});
-            panel.current.querySelector<HTMLElement>('.ai-workspace h2')?.focus({preventScroll:true});
+            const target=panel.current.querySelector<HTMLElement>(focusRequest==='tasks'?'.ai-background-tasks h3':'.ai-workspace h2');
+            const anchor=focusRequest==='tasks'?target:panel.current;
+            anchor?.scrollIntoView?.({block:'start'});
+            target?.focus({preventScroll:true});
+            setFocusRequest(null);
         });
         return()=>window.cancelAnimationFrame(frame);
     },[open,focusRequest]);
@@ -53,5 +78,13 @@ export function AiPanel({ store, selection, openRequest, onNavigate, selectionRe
     useEffect(() => { if (!watching)
         return; let active = true, timer: ReturnType<typeof setTimeout>; const poll = async () => { await controller.commands.refreshTasks(); if (active)
         timer = setTimeout(() => void poll(), 4000); }; timer = setTimeout(() => void poll(), 4000); return () => { active = false; clearTimeout(timer); }; }, [controller, watching]);
-    return <details ref={panel} className="react-ai-panel" open={open} onToggle={event=>{setOpen(event.currentTarget.open);if(!event.currentTarget.open){controller.commands.stop();controller.clearTransientError();}}}><summary>AI 与译文核对</summary>{selectionRequest?.selection.documentKey===document?.key&&onReturnToReading&&<button type="button" onClick={()=>{controller.commands.stop();setOpen(false);onReturnToReading();}}>{snapshot.busy?'停止并返回所选原文':'返回所选原文'}</button>}<AiWorkspace snapshot={snapshot} commands={controller.commands}/></details>;
+    return <>
+        {confirmSummary&&<SummaryConfirmation snapshot={snapshot} commands={controller.commands} onClose={closeConfirmation}
+            onShowTasks={()=>{closeConfirmation();setOpen(true);setFocusRequest('tasks');}}/>}
+        <details ref={panel} className="react-ai-panel" open={open} onToggle={event=>{setOpen(event.currentTarget.open);if(!event.currentTarget.open){controller.commands.stop();controller.clearTransientError();}}}>
+            <summary>AI 与译文核对</summary>
+            {selectionRequest?.selection.documentKey===document?.key&&onReturnToReading&&<button type="button" onClick={()=>{controller.commands.stop();setOpen(false);onReturnToReading();}}>{snapshot.busy?'停止并返回所选原文':'返回所选原文'}</button>}
+            <AiWorkspace snapshot={snapshot} commands={controller.commands}/>
+        </details>
+    </>;
 }

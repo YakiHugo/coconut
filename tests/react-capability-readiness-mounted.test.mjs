@@ -51,8 +51,18 @@ test('local import does not claim ASR is unconfigured when actual Node API repor
  const h=await setup({ingestionExecutor:{status:async()=>({available:true,model_download:false,message:'本地识别服务已就绪。'})}},{localImport:true});try{
   h.w.URL.createObjectURL=()=> 'blob:local-fixture';h.w.URL.revokeObjectURL=()=>{};h.w.HTMLInputElement.prototype.click=function(){};
   h.button('打开音频或视频文件').click();const input=h.w.document.querySelector('input[accept="audio/*,video/*"]');Object.defineProperty(input,'files',{value:[new h.w.File(['RIFF local fixture'],'fixture.wav',{type:'audio/wav'})]});input.dispatchEvent(new h.w.Event('change',{bubbles:true}));
-  await wait(()=>h.button('检查本地识别服务'));assert.ok(h.w.document.querySelector('.reader-workspace'));assert.ok(!h.w.document.body.textContent.includes('尚未配置语音识别'));
-  h.button('检查本地识别服务').click();await wait(()=>h.w.document.body.textContent.includes('本地识别服务已就绪。'));assert.ok(!h.w.document.body.textContent.includes('尚未配置语音识别'));
+  await wait(()=>h.button('生成文字稿'));
+  assert.ok(h.w.document.querySelector('.rw-transcript-actions .transcribe-action'));
+  assert.equal(h.button('检查本地识别服务'),undefined);
+  assert.equal(h.button('发送并转录'),undefined);
+  h.button('生成文字稿').click();
+  await wait(()=>h.button('发送并转录'));
+  const confirmation=h.w.document.querySelector('dialog[open] .transcription-confirmation');
+  assert.match(confirmation.textContent,/将此文件发送到本机识别服务/);
+  assert.ok(!h.w.document.body.textContent.includes('尚未配置语音识别'));
+  assert.ok(h.calls.some(call=>call.method==='GET'&&String(call.path).endsWith('ingestions/capabilities')));
+  confirmation.closest('dialog').querySelector('.rw-dialog-heading button').click();
+  await wait(()=>!h.button('发送并转录'));
   const writes=h.calls.filter(call=>call.method!=='GET');assert.equal(writes.filter(call=>String(call.path).startsWith('api/v1/source-media?')).length,1);assert.ok(writes.every(call=>new URL(call.path,h.origin).pathname.startsWith('/api/v1/library/')||String(call.path).startsWith('api/v1/source-media?')));
  }finally{await h.close();}
 });

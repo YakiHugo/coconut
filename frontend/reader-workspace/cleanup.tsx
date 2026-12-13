@@ -29,6 +29,6 @@ export function prepareCleanup(doc:ReaderDocument):CleanupState {
         return {state:'ready',projection,hiddenCount:hidden.length,hiddenCharacters:hidden.reduce((count,span)=>count+span.to-span.from,0),
             markCount:projection.cues.reduce((count,cue)=>count+cue.marks.length,0),breakCount:projection.cues.reduce((count,cue)=>count+cue.breaks.length,0),message:''};
     }catch{
-        return {state:'unavailable',...empty,message:'无法生成精读稿，请在「来源与整理」中核对文字稿。'};
+        return {state:'unavailable',...empty,message:'无法生成精读稿，请在「本篇工具」中核对文字稿。'};
     }
 }

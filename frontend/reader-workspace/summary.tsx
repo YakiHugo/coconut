@@ -9,7 +9,17 @@ export function ReaderSummary({doc,onNavigate,onReturn,onOpenSummary,selectedCue
  const cues=useMemo(()=>new Map(doc.segments.map(cue=>[cue.id,cue])),[doc.segments]);
  useEffect(()=>{if(!download)return;link.current?.click();return()=>{const url=download.url;window.setTimeout(()=>URL.revokeObjectURL(url),60000);};},[download]);
  return <section className="rw-summary" aria-label="摘要阅读">
-  <header className="rw-summary-heading"><h2>{answer?'内容摘要':'暂无摘要'}</h2><div><button onClick={onReturn}>继续阅读全文</button>{onOpenSummary&&<button onClick={onOpenSummary}>{doc.summary_job?'查看分批进度与 AI 记录':'查看 AI 计划与记录'}</button>}</div></header>
+  <header className="rw-summary-heading">
+   <h2>{answer?'内容摘要':'暂无摘要'}</h2>
+   <div>
+    {onOpenSummary&&<button type="button" className={answer?undefined:'summary-generate'}
+     disabled={!answer&&!readiness.ready} aria-haspopup={answer?undefined:'dialog'}
+     onClick={event=>{event.currentTarget.focus({preventScroll:true});onOpenSummary();}}>
+     {answer?(doc.summary_job?'查看分批进度与 AI 记录':'查看 AI 计划与记录'):(doc.summary_job?'继续生成整篇摘要':'生成整篇摘要')}
+    </button>}
+    <button type="button" onClick={onReturn}>继续阅读全文</button>
+   </div>
+  </header>
   {answer?<>
    <p className="rw-summary-freshness" role="status">{freshness==='current'?'AI 摘要 · 待核对':freshness==='stale'?'原文已变化，摘要可能过期。':'原文依据不完整，覆盖范围待核对。'}</p>
    <div className="rw-summary-body" tabIndex={0}><SummaryText text={answer.answer} citations={new Set(freshness==='current'?answer.citations:[])} onNavigate={onNavigate}/></div>
@@ -22,7 +32,7 @@ export function ReaderSummary({doc,onNavigate,onReturn,onOpenSummary,selectedCue
    })}{!answer.citations?.length&&<p>摘要未附引用。</p>}</nav>
    <details className="rw-summary-provenance"><summary>摘要来源与导出</summary><p>{answer.provider||'未知提供商'}{answer.requested_model?' · '+answer.requested_model:''}{answer.summary_process?.batches&&answer.summary_process.batches>1?' · '+answer.summary_process.batches+' 批后汇总':''}</p><button onClick={()=>{try{setDownload({url:URL.createObjectURL(new Blob([core.summaryMarkdown(doc,answer)],{type:'text/markdown;charset=utf-8'})),name:doc.title.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g,'_')+'-summary.md'});setMessage('已发起摘要下载。');}catch{setMessage('摘要导出失败。');}}}>导出这份摘要</button></details>
    <SummaryEvidence answer={answer}/>
-  </>:<>{doc.summary_job&&<p>摘要尚未完成，可继续已保存的进度。</p>}{!readiness.ready&&<p>{readiness.reason}</p>}</>}
+  </>:!readiness.ready&&<p>{readiness.reason}</p>}
   <a hidden ref={link} href={download?.url} download={download?.name}>下载摘要</a><p role="status">{message}</p>
  </section>;
 }

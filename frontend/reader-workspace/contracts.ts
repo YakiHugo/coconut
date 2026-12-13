@@ -77,7 +77,7 @@ export type ReaderSourceTarget =
     | {kind:'bookmark';bookmarkId:string;time:number}
     | {kind:'project-note'};
 export type ReaderNavigationRequest = {reviewIssue?:boolean;id:number;documentKey:string;revision:number} & (
-    | {cueId:string;source?:never}
+    | {cueId:string;source?:never;libraryMatch?:{query?:string}}
     | {cueId?:never;source:{document:ReaderDocument;target:ReaderSourceTarget}}
 );
 export interface ReaderWorkspaceProps extends ReaderSnapshot {
@@ -85,6 +85,7 @@ export interface ReaderWorkspaceProps extends ReaderSnapshot {
     readabilityPanel?: import('react').ReactNode;
     resourcePanel?: import('react').ReactNode;
     sourceStatus?: import('react').ReactNode;
+    subtitleImport?: import('react').ReactNode;
     sourcePanel?: import('react').ReactNode;
     aiReturnRequest?:{id:number;documentKey:string};
     shortcutsEnabled?:boolean;

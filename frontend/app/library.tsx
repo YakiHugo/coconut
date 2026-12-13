@@ -1,6 +1,8 @@
 import {ChoicePicker} from '../reader-workspace/controls';
 import {useEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {DocumentCard} from './document-card';
+import {ResumeEntry} from './discover-home';
+import {LibrarySearchResult,type LibraryMatchTarget} from './library-search';
 import type {AppStore} from './store';
 import type {Document} from './contracts';
 import type {NotebookCapture} from './notebook-source';
@@ -13,9 +15,14 @@ const searchScopes=[
 const sessions=new WeakMap<AppStore,{query:string;scope:string;mode:string;limit:number;selected:string[];sourceKey?:string;documents:readonly Document[]}>();
 const core=()=> (window as any).Coconut;
 function download(name:string,text:string){const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
-export function Library({store,onOpenSource}:{store:AppStore;onOpenSource:(capture:NotebookCapture)=>void}){
+export function Library({store,onOpenSource,onOpenMatch}:{
+    store:AppStore;
+    onOpenSource:(capture:NotebookCapture)=>void;
+    onOpenMatch:(documentKey:string,cueId:string,query?:string)=>void;
+}){
  const sourceKey=useRef(sessions.get(store)?.sourceKey),returnFocus=useRef(sourceKey.current),host=useRef<HTMLElement|null>(null);
  const [backupSelection]=useState(()=>core().createLibraryBackupSelection()),[,refreshSelection]=useState(0);
+ const [managing,setManaging]=useState(false);
  const state=useSyncExternalStore(store.subscribe,store.getSnapshot),[query,setQuery]=useState(sessions.get(store)?.query||''),[scope,setScope]=useState(sessions.get(store)?.scope||'title'),[mode,setMode]=useState(sessions.get(store)?.mode||'documents'),[selected,setSelected]=useState<string[]>(sessions.get(store)?.documents===state.documents?sessions.get(store)?.selected||[]:[]),[title,setTitle]=useState('精选记录'),[limit,setLimit]=useState(sessions.get(store)?.limit||100),[removing,setRemoving]=useState<string|null>(null);
  useEffect(()=>{sessions.set(store,{query,scope,mode,limit,selected,sourceKey:sourceKey.current,documents:state.documents});},[store,query,scope,mode,limit,selected,state.documents]);
  const [,refreshSearch]=useState(0);
@@ -25,10 +32,30 @@ export function Library({store,onOpenSource}:{store:AppStore;onOpenSource:(captu
  const searchJob=mode==='documents'?search.request(query,'all',scope):null,notebookJob=mode==='notebook'?notebook.request(query,'all'):null;
  const captures:NotebookCapture[]=notebookJob?.pending?[]:notebookJob?.captures||[];
  useEffect(()=>{const key=returnFocus.current;if(mode!=='notebook'||!key||notebookJob?.pending)return;const button=[...host.current?.querySelectorAll<HTMLButtonElement>('[data-notebook-source]')||[]].find(node=>node.dataset.notebookSource===key);if(button){const frame=requestAnimationFrame(()=>{if(button.isConnected){returnFocus.current=undefined;button.focus();}});return()=>cancelAnimationFrame(frame);}},[mode,notebookJob?.pending,captures]);
- const docs:Document[] = searchJob?.pending ? [] : [
+ const needle = query.trim().toLocaleLowerCase();
+ const docs:Document[] = !searchJob || searchJob.pending ? [] : [
     ...(searchJob?.docs || []),
-    ...state.documents.filter(doc => doc.project_kind === 'reading_collection' && doc.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
+    ...state.documents.filter(doc => doc.project_kind === 'reading_collection' && (!needle || (scope !== 'translations' && doc.title.toLocaleLowerCase().includes(needle)))),
  ];
+ const openResult = (doc:Document,target?:LibraryMatchTarget) => {
+    const stale = () => store.setMessage('内容已变化，请重新查找。');
+    if (!search.isCurrent(searchJob) || store.getDocument(doc.key) !== doc) return stale();
+    if (!target) return store.select(doc.key);
+    if (target.type === 'text') return onOpenMatch(doc.key,target.id,target.query);
+    if (target.type === 'translation') {
+        const group = searchJob.translationHits.get(doc)?.find((item:{language:string}) => item.language === target.language);
+        const hit = group?.hits[group.positions.get(target.id)];
+        if (!hit || !core().libraryTranslationHitCurrent(hit,state.documents)) return stale();
+        return onOpenMatch(doc.key,target.id);
+    }
+    if (target.type === 'exact-excerpt' && !core().librarySavedHitCurrent(target.hit,state.documents)) return stale();
+    // Only the notebook domain can resolve a historical record to its
+    // source. A missing or reordered excerpt must never guess a live cue.
+    for (const capture of core().libraryCaptureSteps([doc])) {
+        if (capture?.type === target.type && capture.id === target.id) return onOpenSource(capture);
+    }
+    stale();
+ };
  const create = () => {
     try {
         const chosen = captures.filter(capture => selected.includes(capture.key));
@@ -50,6 +77,7 @@ export function Library({store,onOpenSource}:{store:AppStore;onOpenSource:(captu
     }
  };
  const isNotebook = mode === 'notebook';
+ const backupCount = managing ? backupSelection.visibleCount(state.documents) : 0;
  const pending = searchJob?.pending || notebookJob?.pending;
  const resultCount = isNotebook ? captures.length : docs.length;
 
@@ -58,7 +86,9 @@ export function Library({store,onOpenSource}:{store:AppStore;onOpenSource:(captu
         <h1 id="library-title">我的内容</h1>
         <nav aria-label="书架视图" className="library-tabs">
             <button type="button" aria-pressed={!isNotebook} onClick={() => setMode('documents')}>内容</button>
-            <button type="button" aria-pressed={isNotebook} onClick={() => setMode('notebook')}>笔记与摘录</button>
+            <button type="button" aria-pressed={isNotebook} onClick={() => {
+                setManaging(false); setRemoving(null); setMode('notebook');
+            }}>笔记与摘录</button>
         </nav>
     </header>
     <div className="library-tools">
@@ -68,12 +98,22 @@ export function Library({store,onOpenSource}:{store:AppStore;onOpenSource:(captu
                 <circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>
             </svg>
             <input id="library-query" type="search" placeholder="查找内容" value={query}
-                onChange={event => {setQuery(event.target.value);setLimit(100);setSelected([]);}}/>
+                onChange={event => {setQuery(event.target.value);setLimit(100);setSelected([]);setRemoving(null);}}/>
         </div>
-        {!isNotebook && <ChoicePicker label="搜索范围" value={scope} onChange={setScope} options={searchScopes}/>}
-        {!isNotebook && <button className="library-secondary library-export" type="button" onClick={exportSelected}>导出所选篇目 JSON</button>}
+        {!isNotebook && <ChoicePicker label="搜索范围" value={scope} onChange={next => {
+            setScope(next); setLimit(100); setRemoving(null);
+        }} options={searchScopes}/>}
+        {!isNotebook && (managing || state.documents.length > 0) &&
+            <button className="library-secondary library-manage" type="button" onClick={() => {
+                setManaging(!managing); setRemoving(null);
+            }}>{managing ? '完成' : '管理'}</button>}
+        {managing && <div className="library-backup">
+            <span role="status">已选 {backupCount} 篇</span>
+            <button className="library-secondary library-export" disabled={!backupCount} type="button" onClick={exportSelected}>导出所选篇目 JSON</button>
+        </div>}
         {store.canUndoRemove() && <button className="library-secondary" type="button" onClick={() => void store.undoRemove()}>撤销最近移除</button>}
     </div>
+    {!isNotebook && !needle && !managing && <ResumeEntry store={store}/>}
     {isNotebook ? <>
         <div className="library-notebook-tools">
             <label>精选标题 <input value={title} maxLength={500} onChange={event => setTitle(event.target.value)}/></label>
@@ -95,16 +135,18 @@ export function Library({store,onOpenSource}:{store:AppStore;onOpenSource:(captu
                 onOpenSource(capture);
             }}>打开来源</button>
         </li>)}</ol>
-    </> : <ul className="document-grid library-documents">{docs.slice(0,limit).map(doc => <li key={doc.key}>
-        <DocumentCard document={doc} onOpen={store.select}/>
-        <div className="library-document-actions">
+    </> : <ul className={needle ? 'library-results' : 'document-grid library-documents'}>{docs.slice(0,limit).map(doc => <li key={doc.key}>
+        {needle ? <LibrarySearchResult doc={doc} query={query} scope={scope} saved={searchJob.savedHits.get(doc)}
+            onOpen={target => openResult(doc,target)}/>
+            : <DocumentCard document={doc} onOpen={store.select}/>}
+        {managing && <div className="library-document-actions">
             <label><input type="checkbox" aria-label={'选择备份 ' + doc.title} checked={backupSelection.has(doc)} onChange={event => {
                 backupSelection.toggle(doc,event.target.checked,state.documents);
                 refreshSelection(value => value + 1);
             }}/>备份</label>
             <button type="button" className="library-secondary" onClick={() => setRemoving(doc.key)}>移除</button>
-        </div>
-        {removing === doc.key && <div className="library-remove">
+        </div>}
+        {managing && removing === doc.key && <div className="library-remove">
             <p>原音视频文件将保留。</p>
             <button type="button" className="library-secondary" disabled={state.dirty || !!state.save.unsaved} onClick={() => {
                 setRemoving(null);

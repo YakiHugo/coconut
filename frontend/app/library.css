@@ -62,6 +62,7 @@
 
 .library-page .library-search input {
     flex: 1;
+    min-width: 0;
     height: 42px;
     padding: 0;
     border: 0;
@@ -99,19 +100,60 @@
 }
 
 .library-page .library-primary { background: var(--home-action); color: var(--home-action-text); }
+.library-page .library-manage { min-height: 44px; padding: 6px 14px; background: var(--home-panel); color: var(--home-action); font-size: 14px; }
+.library-backup { display: inline-flex; align-items: center; gap: 6px; color: var(--home-muted); font-size: 12px; }
 .library-page .library-export { white-space: nowrap; }
-.library-page :is(.library-tabs button,.library-secondary,.rw-choice > button):is(:hover,:active) { background: var(--home-active); color: var(--home-ink); }
+.library-page :is(.library-tabs button,.library-secondary,.rw-choice > button):enabled:is(:hover,:active) { background: var(--home-active); color: var(--home-ink); }
 .library-page :is(.library-tabs button,.library-secondary,.library-primary,.rw-choice > button):focus-visible { outline: none; box-shadow: inset 0 -2px currentColor; }
 
-.library-documents > li {
+.library-documents > li, .library-results > li {
     display: grid;
-    grid-template-rows: 1fr auto auto;
+    grid-template-columns: minmax(0, 1fr);
     border: 1px solid var(--home-edge);
     border-radius: 12px;
     background: var(--home-field);
 }
 
-.library-page .library-documents .document-card { border: 0; border-radius: 11px 11px 0 0; }
+.library-documents > li { grid-template-rows: 1fr auto auto; }
+.library-page .library-documents .document-card { border: 0; border-radius: 11px; }
+.library-page .library-documents .document-card:not(:last-child) { border-radius: 11px 11px 0 0; }
+
+.library-results { display: grid; gap: 14px; padding: 0; margin: 0; list-style: none; }
+.library-page .library-match {
+    display: grid;
+    gap: 12px;
+    min-height: 44px;
+    padding: 12px clamp(12px, 2vw, 22px);
+    border: 0;
+    border-radius: 0;
+    text-align: start;
+    background: transparent;
+    font-size: 15px;
+    line-height: 1.65;
+    color: var(--home-ink);
+    overflow-wrap: anywhere;
+}
+.library-page .library-match:first-child { border-start-start-radius: 11px; border-start-end-radius: 11px; }
+.library-page .library-match:last-child { border-end-start-radius: 11px; border-end-end-radius: 11px; }
+.library-page .library-match + .library-match { border-top: 1px solid var(--home-edge); }
+.library-page .library-match:is(:hover,:focus-visible) { background: var(--home-active); }
+.library-page .library-match:focus-visible { outline: none; box-shadow: inset 3px 0 var(--home-action); }
+.library-page .library-match:active { background: var(--home-edge); }
+.library-match-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 16px;
+    flex-wrap: wrap;
+    font-size: 17px;
+}
+.library-match-heading small { color: var(--home-muted); font-size: 13px; white-space: nowrap; }
+.library-match-detail { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; }
+.library-match-detail > [translate=no] { white-space: pre-wrap; }
+.library-match-meta { display: flex; align-items: start; flex-direction: column; color: var(--home-muted); font-size: 13px; }
+.library-match-meta > span:first-child { color: var(--home-action); font-weight: 600; font-variant-numeric: tabular-nums; }
+.library-match mark { background: var(--home-action); color: var(--home-action-text); border-radius: 3px; }
+
 .library-document-actions {
     display: flex;
     flex-wrap: wrap;
@@ -124,7 +166,7 @@
 .library-document-actions label, .library-captures label {
     display: inline-flex;
     align-items: center;
-    min-height: 36px;
+    min-height: 44px;
     padding: 0 3px;
     border-radius: 6px;
     color: var(--home-muted);
@@ -151,5 +193,8 @@
 @media (max-width: 560px) {
     .library-search { flex-basis: 100%; }
     .library-tools, .library-notebook-tools { gap: 8px; }
-    .library-page .library-export { margin-left: auto; }
+    .library-page .library-manage { margin-inline-start: auto; }
+    .library-match-detail { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .library-match-meta { flex-direction: row; gap: 8px; flex-wrap: wrap; }
+    .library-page .library-secondary { min-height: 44px; }
 }

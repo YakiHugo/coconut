@@ -56,7 +56,7 @@ export function ChoicePicker({label,value,options,disabled=false,onChange,onOpen
 }
 
 /** Keep children mounted so closing a tool never interrupts its background task. */
-export function ReaderDialog({open,title,onClose,children}:{open:boolean;title:string;onClose:()=>void;children:ReactNode}) {
+export function ReaderDialog({open,title,onClose,children,iconClose=false}:{open:boolean;title:string;onClose:()=>void;children:ReactNode;iconClose?:boolean}) {
     const dialog=useRef<HTMLDialogElement>(null),close=useRef<HTMLButtonElement>(null),id=useId();
     useEffect(()=>{
         const node=dialog.current;
@@ -66,7 +66,7 @@ export function ReaderDialog({open,title,onClose,children}:{open:boolean;title:s
         return()=>{if(node?.open)node.close();if(previous?.isConnected)previous.focus({preventScroll:true});};
     },[open]);
     return <dialog ref={dialog} className="rw-dialog notranslate" translate="no" default-translate="no" aria-labelledby={id} onCancel={event=>{event.preventDefault();onClose();}} onClose={()=>{if(open)onClose();}}>
-        <header className="rw-dialog-heading"><h2 id={id} className="notranslate" translate="no" default-translate="no">{title}</h2><button ref={close} type="button" aria-label={'关闭'+title} onClick={onClose}>关闭 <span aria-hidden="true">×</span></button></header>
+        <header className="rw-dialog-heading"><h2 id={id} className="notranslate" translate="no" default-translate="no">{title}</h2><button ref={close} type="button" aria-label={'关闭'+title} onClick={onClose}>{iconClose?<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>:<>关闭 <span aria-hidden="true">×</span></>}</button></header>
         {children}
     </dialog>;
 }
