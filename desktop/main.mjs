@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { startDesktopService } from './full-service.mjs';
 import {sourceTaskLifecycleGuard} from './source-task-lifecycle.mjs';
-import {libraryLocation,libraryStartupMessage} from './library-location.mjs';
+import {libraryLocation,libraryStartupMessage} from '../server/library-location.mjs';
 import { createCaptionHelper, preparePackagedCaptions } from './caption-helper.mjs';
 import { Updater } from './updater.mjs';
 import { prepareInstall } from './update-install.mjs';

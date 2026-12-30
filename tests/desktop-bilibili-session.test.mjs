@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm,symlink} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import {createBilibiliBrowserSession} from '../desktop/bilibili-browser-session.mjs';
-import {startBridge} from '../desktop/server.mjs';
+import {createBilibiliBrowserSession} from '../server/bilibili-browser-session.mjs';
+import {startBridge} from '../server/server.mjs';
 
 async function fixture(t,readSession){
  const directory=await mkdtemp(path.join(os.tmpdir(),'coconut-browser-session-'));

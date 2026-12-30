@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
-import {startBridge} from '../desktop/server.mjs';
-import {createPodcastSources} from '../desktop/podcast-sources.mjs';
-import {publicUrl} from '../desktop/public-http.mjs';
+import {startBridge} from '../server/server.mjs';
+import {createPodcastSources} from '../server/podcast-sources.mjs';
+import {publicUrl} from '../server/public-http.mjs';
 import identity from '../shared/source-media.js';
 
 const defaults={xiaoyuzhou:'https://www.xiaoyuzhoufm.com/episode/6ae06b84c96c8942ec130784',rss:'https://feeds.podcastindex.org/pc20.xml'};

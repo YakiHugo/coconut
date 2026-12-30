@@ -4,7 +4,7 @@ import {mkdtemp,rm,readFile,readdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
-import {createReadingFallback,planReadingFallback} from '../desktop/reading-fallback.mjs';
+import {createReadingFallback,planReadingFallback} from '../server/reading-fallback.mjs';
 const R=createRequire(import.meta.url)('../shared/reading-fallback.js');
 const doc=()=>({segments:Array.from({length:30},(_,i)=>({id:'c'+i,start:i,end:i+1,speaker:'speaker-a',text:i<3?'开始讨论这个实施方案呃讨论这个实施方案然后继续说明原来的安排。':'这是用于预算核对的普通背景句段，内容不需要改写或者进行其他操作。'}))});
 const response=input=>{const p=JSON.parse(input),w=p.windows[0],t=w.targets.find(t=>t.kind.includes('repetition'));return {hides:t?[{window_id:w.window_id,target_id:t.target_id,from:t.from,to:t.to,original:t.original,reason:'literal immediate restart'}]:[],marks:[],abstentions:[]};};

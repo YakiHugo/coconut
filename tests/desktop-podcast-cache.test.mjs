@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPodcastSources, parsePodcastFeed, PODCAST_LIMITS } from '../desktop/podcast-sources.mjs';
+import { createPodcastSources, parsePodcastFeed, PODCAST_LIMITS } from '../server/podcast-sources.mjs';
 
 // Authored fixtures exercise the production XML parser; only transport and time
 // are controlled. Gates settle explicitly, so race tests need no timer sleeps.

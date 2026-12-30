@@ -75,7 +75,7 @@ test('desktop and development default podcast adapters support owner Fake-IP wit
   // Import after installing DNS mocks so even the legacy singleton fetcher cannot
   // escape into real DNS when this regression fails.
   const {startDesktopService}=await import('../desktop/full-service.mjs');
-  const {startDevelopmentBridge}=await import('../desktop/dev.mjs');
+  const {startDevelopmentBridge}=await import('../server/dev.mjs');
   const environmentNetwork={mode:'environment',environment:{
     HTTPS_PROXY:'http://127.0.0.1:7897',NO_PROXY:'media.xyzcdn.net'
   }};

@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Readable} from 'node:stream';
-import {createIngestionExecutor} from '../desktop/ingestion-executor.mjs';
+import {createIngestionExecutor} from '../server/ingestion-executor.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 async function fixture(directory){
  const script=`import sys\nfrom pathlib import Path\nimport serve\nserve.ImportJobs.start=lambda self: None\nserve.executor_status=lambda: {'available':True,'model_download':False,'upload_operations':1}\nserver,jobs=serve.build_server(Path(sys.argv[1]),0)\nprint(server.server_port,flush=True)\nserver.serve_forever()\n`;

@@ -1,6 +1,6 @@
 /** Authored silent WAV and simulated model output verify orchestration, not voice accuracy. */
 import assert from 'node:assert/strict';import {mkdtemp,writeFile,rm,mkdir} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {chromium,expect} from '@playwright/test';
-import {startBridge} from '../desktop/server.mjs';import {createReadabilityJobs} from '../desktop/readability-jobs.mjs';
+import {startBridge} from '../server/server.mjs';import {createReadabilityJobs} from '../server/readability-jobs.mjs';
 const directory=await mkdtemp(path.join(tmpdir(),'coconut-resource-browser-'));let browser,server,release,started=false;
 const fixture={key:'resource-flow',title:'自写资源流程测试',language:'zh',media_duration:4,provenance:{kind:'automatic_subtitles',punctuation_method:'local-reading-v1'},notes:{a:'原有笔记'},opaque:{keep:true},segments:['我们开始吧','今天聊机器人','先把问题说明白','再继续讨论'].map((text,i)=>({id:String.fromCharCode(97+i),start:i,end:i+1,text:text+'。',speaker:null}))};
 function wav(){const b=Buffer.alloc(44+4*8000*2);b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(8000,24);b.writeUInt32LE(16000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(b.length-44,40);return b;}

@@ -1,9 +1,9 @@
-import {sourceNetworkFromEnvironment,validateSourceNetwork} from './source-network.mjs';
-import {createVideoAudioService} from './video-audio-service.mjs';
+import {sourceNetworkFromEnvironment,validateSourceNetwork} from '../server/source-network.mjs';
+import {createVideoAudioService} from '../server/video-audio-service.mjs';
 /** Only immutable packaged artifacts and their verified public capabilities may run. */
 import { readFile } from 'node:fs/promises';
 import { runPinnedCaptionHelper, CaptionHelperError, waitForCaptionHelperIdle } from './caption-helper-process.mjs';
-import { createCaptionService, packagedCaptionGuidance } from './caption-service.mjs';
+import { createCaptionService, packagedCaptionGuidance } from '../server/caption-service.mjs';
 
 const artifacts = JSON.parse(await readFile(new URL('./caption-helper-artifacts.json',import.meta.url),'utf8')).artifacts;
 export function createCaptionHelper({resourcesPath, artifact=artifacts[`${process.platform}-${process.arch}`],run=runPinnedCaptionHelper,network=sourceNetworkFromEnvironment()} = {}) {

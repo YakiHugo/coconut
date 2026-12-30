@@ -1,10 +1,10 @@
-import {transcriptionConfig} from '../desktop/transcription-config.mjs';
-import {sourceMediaBudget} from '../desktop/source-media.mjs';
+import {transcriptionConfig} from './transcription-config.mjs';
+import {sourceMediaBudget} from './source-media.mjs';
 /** Deployment configuration is read once, before opening storage or sockets. */
 import path from 'node:path';
 import {homedir} from 'node:os';
-import {sourceNetworkFromEnvironment,validateSourceNetwork} from '../desktop/source-network.mjs';
-import {podcastDownloadPolicyFromEnvironment} from '../desktop/podcast-download-policy.mjs';
+import {sourceNetworkFromEnvironment,validateSourceNetwork} from './source-network.mjs';
+import {podcastDownloadPolicyFromEnvironment} from './podcast-download-policy.mjs';
 
 export function serviceConfig(env=process.env){
   const portText=env.COCONUT_PORT??'8080';

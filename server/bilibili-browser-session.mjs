@@ -9,7 +9,7 @@ const reader=fileURLToPath(new URL('../scripts/bilibili_browser_session.py',impo
 const messages={not_logged_in:'这个 Edge 配置中没有有效的 B 站登录态。请先在该配置中登录 B 站，再连接。',unsupported:'当前仅支持 macOS 上的 Edge。',unavailable:'无法读取 Edge 登录态。请检查 Edge 配置及系统钥匙串授权后重试。'};
 const fail=(code)=>Object.assign(new Error(messages[code]||messages.unavailable),{code:'BILIBILI_SESSION_UNAVAILABLE'});
 
-export function readEdgeSession(python,database,{signal}={}){
+function readEdgeSession(python,database,{signal}={}){
  return new Promise((resolve,reject)=>{
   let settled=false,size=0;const chunks=[];
   const child=spawn(python,['-I','-B',reader],{shell:false,detached:process.platform!=='win32',env:{PATH:'/usr/bin:/bin',LANG:'en_US.UTF-8',PYTHONNOUSERSITE:'1'},stdio:['pipe','pipe','pipe']});

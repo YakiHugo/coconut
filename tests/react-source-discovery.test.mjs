@@ -91,7 +91,7 @@ test('Xiaoyuzhou discovery recognizes old show projects without rewriting saved 
  assert.equal(matchingSourceDocuments([old],{...current,source_url:source_url.replace(eid,'f'.repeat(24))}).length,0);
  assert.equal(matchingSourceDocuments([old],{...current,podcast_source:{...current.podcast_source,episode_id:'f'.repeat(64)}}).length,0);
  assert.equal(matchingSourceDocuments([old],{...current,podcast_source:{...current.podcast_source,feed_url:'https://www.xiaoyuzhoufm.com.evil.example/podcast/'+pid}}).length,0);
- const {createPodcastSources}=await import('../desktop/podcast-sources.mjs'),{createIngestionService}=await import('../desktop/ingestion-service.mjs');
+ const {createPodcastSources}=await import('../server/podcast-sources.mjs'),{createIngestionService}=await import('../server/ingestion-service.mjs');
  const body=Buffer.from('<script id="__NEXT_DATA__" type="application/json">'+JSON.stringify({props:{pageProps:{episode:{eid,pid,title:old.title,duration:12,status:'NORMAL',payType:'FREE',isPrivateMedia:false,media:{mimeType:'audio/mp4',size:6,source:{mode:'PUBLIC',url:media}},enclosure:{url:media}}}}})+'</script>');
  const sources=createPodcastSources({fetchResource:async url=>{assert.equal(url,source_url,'reopening must not request original media');return {url,type:'text/html',body};}});
  const x=await setup({service:createIngestionService({podcastSources:sources})},[old]);

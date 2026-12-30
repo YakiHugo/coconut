@@ -5,7 +5,7 @@ import {mkdir,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {chromium,expect} from '@playwright/test';
-import {startBridge} from '../desktop/server.mjs';
+import {startBridge} from '../server/server.mjs';
 import {captionContinuityFixture,captionFixtureURL as url} from './fixtures/caption-continuity.mjs';
 const fixture=captionContinuityFixture(),forbidden=[],errors=[];
 const blocked=async()=>{forbidden.push('model');throw Error('No model calls in authored caption acceptance');};

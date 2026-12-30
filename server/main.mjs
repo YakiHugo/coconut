@@ -3,12 +3,12 @@
 import {realpath} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
-import {createOwnerAccess} from '../desktop/owner-access.mjs';
-import {createPublicFetcher} from '../desktop/public-http.mjs';
-import {createPodcastSources} from '../desktop/podcast-sources.mjs';
+import {startDevelopmentBridge} from './dev.mjs';
+import {createOwnerAccess} from './owner-access.mjs';
+import {createPublicFetcher} from './public-http.mjs';
+import {createPodcastSources} from './podcast-sources.mjs';
 import {serviceConfig} from './config.mjs';
-import {sourceTaskRuntime} from '../desktop/source-task-runtime.mjs';
+import {sourceTaskRuntime} from './source-task-runtime.mjs';
 
 
 export async function startService({env=process.env,config=serviceConfig(env),...options}={}){

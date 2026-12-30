@@ -7,9 +7,9 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {serviceConfig} from '../server/config.mjs';
 import {startService} from '../server/main.mjs';
-import {createOwnerAccess} from '../desktop/owner-access.mjs';
-import {startBridge} from '../desktop/server.mjs';
-import {createLibraryStore} from '../desktop/library-store.mjs';
+import {createOwnerAccess} from '../server/owner-access.mjs';
+import {startBridge} from '../server/server.mjs';
+import {createLibraryStore} from '../server/library-store.mjs';
 
 const token='authored-owner-test-key-with-at-least-32-characters';
 const publicOrigin='https://reader.example.test';

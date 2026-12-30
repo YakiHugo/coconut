@@ -6,7 +6,7 @@ import {mkdtemp,mkdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
 import {chromium,expect} from '@playwright/test';
 const require=createRequire(import.meta.url),P=require('../reader/passages.js'),C=require('../reader/core.js'),S=require('../reader/summary.js');
 function savedSummary(doc){const source={...C.validate(doc),key:doc.key},plan=S.plan(source),job=S.create(plan,'codex');let answer;while(!answer){const request=S.request(plan,job);answer=S.accept(plan,job,{answer:'## 让声音成为可以重读的内容\n\n**连续阅读**保留完整的表达，时间戳让文字与声音连在一起。\n\n- 阅读时保留上下文\n- 回听原话，再留下自己的理解\n\n核对来源 ['+request.segments.at(-1).id+']',citations:[request.segments[0].id,request.segments.at(-1).id]});}return answer;}

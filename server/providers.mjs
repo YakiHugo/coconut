@@ -9,7 +9,7 @@ import path from 'node:path';
 export const CODEX_DISABLED = Object.freeze(['shell_tool','unified_exec','js_repl','code_mode','apply_patch_freeform','view_image',
   'apps','plugins','hooks','plugin_hooks','browser_use','computer_use','image_generation','multi_agent',
   'tool_search','tool_suggest','skill_search','memories','remote_control']);
-export const CLAUDE_SAFE = Object.freeze(['--safe-mode','--setting-sources','','--settings','{"disableAllHooks":true,"switchModelsOnFlag":false,"fallbackModel":[]}']);
+const CLAUDE_SAFE = Object.freeze(['--safe-mode','--setting-sources','','--settings','{"disableAllHooks":true,"switchModelsOnFlag":false,"fallbackModel":[]}']);
 export const LANGUAGES = new Set(['zh','en','ja','ko','fr','de','es']);
 export const CLAUDE_REQUIRED_FLAGS = Object.freeze(['--safe-mode','--setting-sources','--settings','--print','--tools','--disallowedTools','--strict-mcp-config','--mcp-config','--no-session-persistence','--permission-mode','--max-turns','--output-format','--json-schema','--system-prompt','--model']);
 
@@ -21,7 +21,7 @@ export function normalizeModel(value) {
   return value;
 }
 
-export function prepareEditedSelection(value){
+function prepareEditedSelection(value){
  if(!isObject(value)||value.version!==1||typeof value.block_text!=='string'||value.block_text.length>100000||typeof value.text!=='string'||!value.text.trim()||!Number.isSafeInteger(value.from)||!Number.isSafeInteger(value.to)||value.from<0||value.to<=value.from||value.to>value.block_text.length||value.text!==value.block_text.slice(value.from,value.to))throw new Error('编辑稿选文无效');
  return {version:1,block_text:value.block_text,text:value.text,from:value.from,to:value.to};
 }
@@ -43,7 +43,7 @@ export function safeEnvironment(source = process.env) {
   return env;
 }
 
-export async function findBinary(name, env) {
+async function findBinary(name, env) {
   if (!['codex', 'claude'].includes(name)) throw new Error('Unsupported local agent');
   for (const directory of env.PATH.split(path.delimiter)) {
     const candidate = path.join(directory, name);
@@ -100,7 +100,7 @@ export function runCommand(command, args, {input = '', cwd, env, signal, timeout
 }
 
 /** Independently validate exact quoted selection against the ordered source context. */
-export function prepareExactSelection(value,segments) {
+function prepareExactSelection(value,segments) {
   const invalid=()=>{throw new Error('精确选文范围或原文依据无效，请重新选择');};
   const keys=['version','cue_ids','from','to','separators','text'];
   if(!isObject(value)||Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key))||value.version!==1||segments.length>48||segments.some(cue=>!cue.id.isWellFormed())||

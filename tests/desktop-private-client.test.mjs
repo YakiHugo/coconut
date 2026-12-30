@@ -5,8 +5,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
-import {startBridge} from '../desktop/server.mjs';
-import {privateProxyProfile,privateProxyFromEnvironment,authorizeClient} from '../desktop/client-access.mjs';
+import {startBridge} from '../server/server.mjs';
+import {privateProxyProfile,privateProxyFromEnvironment,authorizeClient} from '../server/client-access.mjs';
 const Tasks=createRequire(import.meta.url)('../reader/task-client.js');
 const profile={type:'tailscale-serve',origin:'https://reader.fixture.ts.net',ownerLogin:'owner@example.test',backendLabel:'我的测试电脑'};
 const headers={Host:'reader.fixture.ts.net','Tailscale-User-Login':profile.ownerLogin,'X-Forwarded-Host':'reader.fixture.ts.net','X-Forwarded-Proto':'https'};
@@ -87,9 +87,10 @@ for(const entry of ['server.mjs','dev.mjs'])test('actual '+entry+' entry reads e
  const {spawn}=await import('node:child_process');
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-private-entry-'));
  await fs.cp(new URL('../desktop/',import.meta.url),path.join(directory,'desktop'),{recursive:true,filter:source=>!source.includes('node_modules')&&!source.includes('/dist')&&!source.includes('/helper-build')});
+ await fs.cp(new URL('../server/',import.meta.url),path.join(directory,'server'),{recursive:true});
  await fs.cp(new URL('../reader/',import.meta.url),path.join(directory,'reader'),{recursive:true});
  await fs.cp(new URL('../shared/',import.meta.url),path.join(directory,'shared'),{recursive:true});
- const child=spawn(process.execPath,[path.join(directory,'desktop',entry),...(entry==='server.mjs'?['--port','0']:[])],{env:{HOME:directory,PATH:'/no-provider-fixture',COCONUT_PRIVATE_PROXY:profile.type,COCONUT_PRIVATE_ORIGIN:profile.origin,COCONUT_PRIVATE_OWNER:profile.ownerLogin,COCONUT_BACKEND_LABEL:profile.backendLabel},stdio:['ignore','pipe','pipe']});
+ const child=spawn(process.execPath,[path.join(directory,'server',entry),...(entry==='server.mjs'?['--port','0']:[])],{env:{HOME:directory,PATH:'/no-provider-fixture',COCONUT_PRIVATE_PROXY:profile.type,COCONUT_PRIVATE_ORIGIN:profile.origin,COCONUT_PRIVATE_OWNER:profile.ownerLogin,COCONUT_BACKEND_LABEL:profile.backendLabel},stdio:['ignore','pipe','pipe']});
  let exited=false;const exit=new Promise(resolve=>child.once('exit',()=>{exited=true;resolve();}));
  t.after(async()=>{if(!exited){child.kill('SIGTERM');await exit;}await fs.rm(directory,{recursive:true,force:true});});
  let output='',errors='';child.stderr.on('data',b=>errors+=b);
@@ -105,12 +106,12 @@ test('remote diagnostics redact arbitrary roots, spaced paths, Windows and UNC w
 });
 
 test('diagnostic path delimiters include punctuation without stripping ordinary HTTPS links',async()=>{
- const {remoteDiagnostic}=await import('../desktop/client-access.mjs');
+ const {remoteDiagnostic}=await import('../server/client-access.mjs');
  assert.equal(remoteDiagnostic('failed:/root/private/file; retry'),'failed:[本机路径]; retry');
  assert.equal(remoteDiagnostic('See https://example.test/help for instructions'),'See https://example.test/help for instructions');
 });
 test('provider transient unknown details are local-only while safe status reaches private owner',async t=>{
- const {providerFailure}=await import('../desktop/provider-errors.mjs');
+ const {providerFailure}=await import('../server/provider-errors.mjs');
  const failure=providerFailure('codex',{code:1,stdout:JSON.stringify({type:'turn.failed',error:{message:'Unknown private diagnostic',code:'unknown_provider_code',status_code:503}})});
  assert.ok(!JSON.stringify(failure).includes('Unknown private diagnostic'));
  const {post,request,server}=await setup(t,{providers:{ask:async()=>{throw failure;}}});

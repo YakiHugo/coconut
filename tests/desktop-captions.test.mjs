@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {captionSource,createCaptionService} from '../desktop/caption-service.mjs';
+import {captionSource,createCaptionService} from '../server/caption-service.mjs';
 const url='https://x.com/example/status/123456';
 const result=()=>({source:{url,id:'1234567890',title:'A public video',extractor:'twitter',language:'en',automatic:true,duration:4},format:'vtt',bytes:Buffer.from('WEBVTT\n\n00:00.000 --> 00:02.000\n<v A>Use List<T> &amp; preserve source.</v>\n\n00:02.000 --> 00:04.000\nSecond original sentence.\n')});
 const service=extract=>createCaptionService({helper:{extractCaptions:extract},enabledProviders:['x']});
@@ -87,7 +87,7 @@ test('caption diagnostics retain every skipped block with bounded literal previe
  assert.equal(actual.document.segments.length,2);
 });
 
-import {startBridge} from '../desktop/server.mjs';
+import {startBridge} from '../server/server.mjs';
 test('HTTP caption import carries authoritative loss diagnostics and rejects all-invalid output',async t=>{
  let fixture=captionFixtureResult(),calls=0;
  const server=await startBridge({port:0,captionService:service(async()=>{calls++;return fixture;}),providers:{status:async()=>{throw new Error('No provider probes');}}});

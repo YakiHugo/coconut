@@ -3,7 +3,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium,expect} from '@playwright/test';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
 
 const directory=await mkdtemp(join(tmpdir(),'coconut-reading-position-'));
 const documents=['one','two'].map(key=>({

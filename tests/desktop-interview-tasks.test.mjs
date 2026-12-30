@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,rm,readFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {createTaskStore} from '../desktop/tasks.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,rm,readFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {createTaskStore} from '../server/tasks.mjs';
 const source=[{id:'a',text:'问'.repeat(8000),start:0,end:10,speaker:'主持人'},{id:'b',text:'答'.repeat(8000),start:10,end:20,speaker:'嘉宾'}];
 const input=()=>({protocolVersion:1,kind:'interview',idempotencyKey:'interview-1',document:{key:'doc',revision:'job-1'},provider:'codex',consent:true,segments:source});
 const output=data=>({answer:JSON.stringify({blocks:data.segments.map(c=>({heading:'主题',paragraphs:[JSON.parse(c.text).speech],source_refs:[c.id]}))}),citations:data.segments.map(c=>c.id)});

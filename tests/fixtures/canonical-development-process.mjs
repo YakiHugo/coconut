@@ -1,7 +1,7 @@
 /** Authored-only child process for the real development entrypoint restart proof.
  * Never loads a user profile or a real model provider.
  */
-import {startDevelopmentBridge} from '../../desktop/dev.mjs';
+import {startDevelopmentBridge} from '../../server/dev.mjs';
 const providers={
  status:async()=>({ready:true,reason:'Authored fake provider; no external models'}),
  ask:async data=>{

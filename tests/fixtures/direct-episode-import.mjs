@@ -1,8 +1,8 @@
 /** Original public-page state and a one-second WAV; all source I/O is allowlisted. */
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createPodcastSources} from '../../desktop/podcast-sources.mjs';
-import {createIngestionService} from '../../desktop/ingestion-service.mjs';
+import {createPodcastSources} from '../../server/podcast-sources.mjs';
+import {createIngestionService} from '../../server/ingestion-service.mjs';
 
 export const directEpisodeEid='6ab0922a0916f6f8b4468234';
 export const directEpisodeId=createHash('sha256').update(directEpisodeEid).digest('hex');

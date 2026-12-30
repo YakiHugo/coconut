@@ -53,7 +53,7 @@ async function checkTree(root,current=root){
     else if(!s.isFile())throw new Error('应用含特殊文件');
   }
 }
-export function shellQuote(value){if(typeof value!=='string'||value.includes('\0'))throw new Error('无效路径');return "'"+value.replaceAll("'","'\\''")+"'";}
+function shellQuote(value){if(typeof value!=='string'||value.includes('\0'))throw new Error('无效路径');return "'"+value.replaceAll("'","'\\''")+"'";}
 export function recoveryScript({pid,target,backup,lock,launcher='/usr/bin/open'}){
   if(!Number.isSafeInteger(pid)||pid<=0)throw new Error('无效进程');
   const helper=path.join(path.dirname(lock),'helper.pid');

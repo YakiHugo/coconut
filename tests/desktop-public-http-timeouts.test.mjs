@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {Readable} from 'node:stream';
-import {createPublicFetcher,PublicSourceError} from '../desktop/public-http.mjs';
+import {createPublicFetcher,PublicSourceError} from '../server/public-http.mjs';
 
 const url='https://publisher.example.org/authored-audio';
 const lookup=async()=>[{address:'93.184.216.34',family:4}];

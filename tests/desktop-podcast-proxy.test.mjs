@@ -8,8 +8,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {createPublicFetcher,validatePodcastProxy} from '../desktop/public-http.mjs';
-const execute=promisify(execFile),moduleUrl=new URL('../desktop/public-http.mjs',import.meta.url).href;
+import {createPublicFetcher,validatePodcastProxy} from '../server/public-http.mjs';
+const execute=promisify(execFile),moduleUrl=new URL('../server/public-http.mjs',import.meta.url).href;
 let directory,cert,key;
 before(async()=>{
  directory=await mkdtemp(path.join(tmpdir(),'coconut-podcast-tls-'));

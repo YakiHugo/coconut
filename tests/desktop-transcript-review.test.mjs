@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {createTranscriptReviewer} from '../desktop/transcript-review.mjs';
-import {createReviewProviders} from '../desktop/review-providers.mjs';
+import {createTranscriptReviewer} from '../server/transcript-review.mjs';
+import {createReviewProviders} from '../server/review-providers.mjs';
 const doc=()=>({key:'recording',title:'对话刘元',segments:[{id:'a',start:0,end:1,text:'刘源',speaker:null}]});
 test('completed batches resume without another model request; changed context uses separate work',async t=>{
  const directory=await mkdtemp(path.join(tmpdir(),'coconut-review-'));t.after(()=>rm(directory,{recursive:true,force:true}));

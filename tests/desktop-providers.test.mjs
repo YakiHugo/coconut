@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { CODEX_DISABLED, CLAUDE_REQUIRED_FLAGS, normalizeModel, createProviders, safeEnvironment, runCommand } from '../desktop/providers.mjs';
-import { createTranslator, prepareTranslation, qualityWarnings, semanticUnits, termPresent } from '../desktop/translation.mjs';
+import { CODEX_DISABLED, CLAUDE_REQUIRED_FLAGS, normalizeModel, createProviders, safeEnvironment, runCommand } from '../server/providers.mjs';
+import { createTranslator, prepareTranslation, qualityWarnings, semanticUnits, termPresent } from '../server/translation.mjs';
 
 const question = {consent:true,provider:'codex',question:'What happened?',language:'zh',segments:[{id:'a',text:'Quoted source'}]};
 const response = value => [{type:'item.completed',item:{type:'agent_message',text:JSON.stringify(value)}},{type:'turn.completed'}].map(JSON.stringify).join('\n');

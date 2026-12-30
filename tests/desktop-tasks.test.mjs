@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createTaskStore } from '../desktop/tasks.mjs';
+import { createTaskStore } from '../server/tasks.mjs';
 const submission=(overrides={})=>({protocolVersion:1,kind:'summary',idempotencyKey:'submission-1',document:{key:'doc',revision:'rev-1'},provider:'codex',consent:true,segments:[{id:'a',text:'Authored test source.'}],...overrides});
 const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
 async function setup(t,ask=async()=>({answer:'Summary',citations:['a']}),options={}){
@@ -246,7 +246,7 @@ test('default model retains legacy digest while invalid models never start tasks
  await until(store,first.task.taskId,'succeeded');assert.equal(calls.length,1);assert.equal(Object.hasOwn(calls[0].data,'model'),false);
 });
 test('sanitized provider diagnostics survive failed task persistence and restart',async t=>{
- const {providerFailure}=await import('../desktop/provider-errors.mjs');
+ const {providerFailure}=await import('../server/provider-errors.mjs');
  const failure=providerFailure('codex',{code:1,stdout:JSON.stringify({type:'turn.failed',error:{message:'Provider unavailable',code:'unavailable',status_code:503}}),stderr:'private raw error'});
  const {directory,store,calls}=await setup(t,async()=>{throw failure;});
  const {task}=await store.submit(submission());const failed=await until(store,task.taskId,'failed');
@@ -257,7 +257,7 @@ test('sanitized provider diagnostics survive failed task persistence and restart
  try{assert.deepEqual((await recovered.get(task.taskId)).error,failed.error);}finally{await recovered.shutdown();}
 });
 test('unknown transient local details never enter persisted or exported task errors',async t=>{
- const {providerFailure}=await import('../desktop/provider-errors.mjs');
+ const {providerFailure}=await import('../server/provider-errors.mjs');
  const failure=providerFailure('codex',{code:1,stdout:JSON.stringify({type:'error',message:'Transient secret phrase',code:'secret_unknown_code'})});
  const {store,directory}=await setup(t,async()=>{throw failure;});
  const {task}=await store.submit(submission());const failed=await until(store,task.taskId,'failed');

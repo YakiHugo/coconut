@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {providerFailure} from '../desktop/provider-errors.mjs';
-import {startBridge} from '../desktop/server.mjs';
+import {providerFailure} from '../server/provider-errors.mjs';
+import {startBridge} from '../server/server.mjs';
 const lines=(...events)=>events.map(JSON.stringify).join('\n');
 test('explicit failure keeps upstream fields without guessing status or cause from prose',()=>{
  const error=providerFailure('codex',{code:1,stdout:lines({type:'turn.started'},{type:'error',message:'Request failed',code:'service_unavailable'},{type:'turn.failed',error:{message:'Service is temporarily unavailable',code:'service_unavailable',status_code:503}}),stderr:'private stderr'});

@@ -78,6 +78,15 @@ Apple Silicon 本地转录默认使用 **Qwen3-ASR-1.7B-8bit + Qwen3-ForcedAlign
 
 ## 开发与验收
 
+代码按运行边界分为六块：
+
+- `server/`：通用 Node 服务核心（HTTP 桥接、SQLite 统一书架、任务账本、来源获取与下载、本地转录/精读/校对调度及独立部署入口）。
+- `desktop/`：Electron 桌面壳、本机原文件管理、原生字幕助手进程与 macOS 打包签名。
+- `frontend/` 与 `reader/`：React + TypeScript 工作台源码、共享阅读领域模块及构建产物。
+- `shared/`：前后端共享校验与数据结构契约。
+- 根目录 `*.py`：本地转录、词级对齐、VAD 切窗、声纹聚类与可读性处理工作进程。
+- `scripts/` 与 `tests/`：构建、评测与跨层回归测试。
+
 对比已保存的转录时，`--corpus` 指向形如 `[{"id":"episode"}]` 的本地 JSON 清单。多期对比用各跑次的目录，目录下每期放在 `<id>/result.json`。单期清单也可直接对比两个文字稿文件。
 
 ```bash

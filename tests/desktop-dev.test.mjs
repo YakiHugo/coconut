@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {DEVELOPMENT_TASK_DIRECTORY, startDevelopmentBridge} from '../desktop/dev.mjs';
+import {DEVELOPMENT_TASK_DIRECTORY, startDevelopmentBridge} from '../server/dev.mjs';
 
 test('development defaults anchor task data to the repository, independently of cwd and HOME', () => {
   assert.equal(DEVELOPMENT_TASK_DIRECTORY, fileURLToPath(new URL('../.coconut/dev/tasks', import.meta.url)));

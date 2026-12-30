@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPodcastSources, parsePodcastFeed, PODCAST_LIMITS } from '../desktop/podcast-sources.mjs';
-import { createIngestionService } from '../desktop/ingestion-service.mjs';
-import { startBridge } from '../desktop/server.mjs';
+import { createPodcastSources, parsePodcastFeed, PODCAST_LIMITS } from '../server/podcast-sources.mjs';
+import { createIngestionService } from '../server/ingestion-service.mjs';
+import { startBridge } from '../server/server.mjs';
 
 // Authored publisher metadata; only transport and time are controlled. No
 // transcript or media request is needed to prepare an explicitly chosen player.

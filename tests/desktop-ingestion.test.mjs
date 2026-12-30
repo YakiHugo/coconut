@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createIngestionService} from '../desktop/ingestion-service.mjs';
-import {createIngestionExecutor,normalizeImportJob} from '../desktop/ingestion-executor.mjs';
-import {startBridge} from '../desktop/server.mjs';
-import {createCaptionShortLinkResolver} from '../desktop/caption-short-link.mjs';
+import {createIngestionService} from '../server/ingestion-service.mjs';
+import {createIngestionExecutor,normalizeImportJob} from '../server/ingestion-executor.mjs';
+import {startBridge} from '../server/server.mjs';
+import {createCaptionShortLinkResolver} from '../server/caption-short-link.mjs';
 import {Readable} from 'node:stream';
-import {PublicSourceError} from '../desktop/public-http.mjs';
+import {PublicSourceError} from '../server/public-http.mjs';
 const url='https://publisher.example/feed',id='a'.repeat(64),jobId='b'.repeat(32);
 const document={schema_version:1,title:'Original',source_media:{job_id:jobId,kind:'audio'},segments:[{id:'original-id',start:0,end:1,text:'Unchanged source'}]};
 const source={kind:'url',url};

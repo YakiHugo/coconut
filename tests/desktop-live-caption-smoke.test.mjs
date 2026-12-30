@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {createDevelopmentCaptionHelper} from '../desktop/development-captions.mjs';
+import {createDevelopmentCaptionHelper} from '../server/development-captions.mjs';
 import {runSmoke,recordReceipt,initialReport,SAMPLE_ID,SAMPLES} from '../scripts/live_caption_smoke.mjs';
 const url=`https://www.youtube.com/watch?v=${SAMPLE_ID}`;
 const secret='PRIVATE_CAPTION_SENTINEL';

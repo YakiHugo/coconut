@@ -198,7 +198,7 @@ test('packaged failures retain sanitized network and guard evidence rather than 
 
 async function packagedBridge(t,s,{version={...validVersion,publicProviders},respond=()=>assert.fail('Unexpected extract'),readerDirectory}={}){
  const {preparePackagedCaptions}=await import('../desktop/caption-helper.mjs');
- const {startBridge}=await import('../desktop/server.mjs');
+ const {startBridge}=await import('../server/server.mjs');
  const requests=[];
  const helper=createCaptionHelper({...s,run:options=>runPinnedCaptionHelper({...options,tempRoot:s.tempRoot,spawnProcess:fakeSpawn(options.operation==='version'?version:respond(options),value=>requests.push(value.input))})});
  const captions=await preparePackagedCaptions({helper,readerDirectory});

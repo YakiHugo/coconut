@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {Readable} from 'node:stream';
-import {createReadabilityJobs} from '../desktop/readability-jobs.mjs';
-import {startBridge} from '../desktop/server.mjs';
+import {createReadabilityJobs} from '../server/readability-jobs.mjs';
+import {startBridge} from '../server/server.mjs';
 const document=()=>({schema_version:1,key:'interview',title:'访谈',language:'zh',segments:[{id:'one',start:0,end:2,text:'我们开始吧',speaker:null}],provenance:{kind:'automatic_subtitles'}});
 const wait=async(fn)=>{for(let i=0;i<200;i++){const value=await fn();if(value)return value;await new Promise(r=>setTimeout(r,5));}assert.fail('Job did not settle');};
 async function fixture(t,runWorker){const directory=await mkdtemp(path.join(tmpdir(),'coconut-resource-jobs-'));t.after(()=>rm(directory,{recursive:true,force:true}));const model=path.join(directory,'model.onnx');await writeFile(model,'authored model placeholder');const options={directory,python:process.execPath,punctuationModel:model,segmentationModel:model,embeddingModel:model,runWorker};return {directory,options};}

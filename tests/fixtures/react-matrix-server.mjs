@@ -1,5 +1,5 @@
 /** Isolated real Node/SQLite fixture. Providers are authored fakes, never CLIs. */
-import {startDevelopmentBridge} from '../../desktop/dev.mjs';
+import {startDevelopmentBridge} from '../../server/dev.mjs';
 let mode='answer',pending=null;
 const providers={
  status:async()=>({ready:mode!=='unavailable',model_selection:{supported:true},reason:mode==='unavailable'?'Authored fixture: official CLI subscription login is required.':'Authored fake provider only'}),

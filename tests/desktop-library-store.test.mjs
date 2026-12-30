@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {createLibraryStore,libraryRuntimeSupported,LIBRARY_DOCUMENT_BYTES} from '../desktop/library-store.mjs';
+import {createLibraryStore,libraryRuntimeSupported,LIBRARY_DOCUMENT_BYTES} from '../server/library-store.mjs';
 async function fixture(t){const directory=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-library-'));const stores=[];const open=async()=>{const store=await createLibraryStore({directory});stores.push(store);return store;};t.after(async()=>{stores.forEach(s=>s.close());await fs.rm(directory,{recursive:true,force:true});});return {directory,open,store:await open()};}
 const document={key:'source:一',title:'Authored',segments:[{id:'one',text:'Original'}],notes:{one:'Note'},translations:{en:['Translation']},aiResults:[{receipt:'result-1'}],progress:{segment:'one'},unknown:{preserved:true}};
 function put(store,overrides={}){return {protocolVersion:1,epoch:store.describe().epoch,key:document.key,receiptKey:'create',action:'put',expected:null,document,...overrides};}

@@ -3,13 +3,13 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {access,constants} from 'node:fs/promises';
 import {readFile,mkdtemp,mkdir,rm} from 'node:fs/promises';
-import {readHelperMedia,cleanupHelperMedia} from './caption-helper-media.mjs';
+import {readHelperMedia,cleanupHelperMedia} from '../desktop/caption-helper-media.mjs';
 import {validateSourceNetwork} from './source-network.mjs';
 import {tmpdir} from 'node:os';
 import {captionSource,captionLanguages,CAPTION_FAILURE_STATUSES,captionDiagnostic} from './caption-service.mjs';
-import {runCaptionProcess,HELPER_LIMITS,CaptionHelperError} from './caption-helper-process.mjs';
+import {runCaptionProcess,HELPER_LIMITS,CaptionHelperError} from '../desktop/caption-helper-process.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
-const lock=JSON.parse(await readFile(new URL('./caption-helper-lock.json',import.meta.url),'utf8'));
+const lock=JSON.parse(await readFile(new URL('../desktop/caption-helper-lock.json',import.meta.url),'utf8'));
 // -I excludes user site, PYTHONPATH and cwd; only this repository is added back.
 const launcher=`import json,sys
 if sys.version_info < (3,10):

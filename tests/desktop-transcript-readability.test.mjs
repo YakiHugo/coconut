@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {createCaptionReadability} from '../desktop/transcript-readability.mjs';
+import {createCaptionReadability} from '../server/transcript-readability.mjs';
 
 test('offline caption worker preserves input, bounds failures, and cancels its real subprocess',async t=>{
  const directory=await mkdtemp(path.join(tmpdir(),'coconut-punctuation-'));

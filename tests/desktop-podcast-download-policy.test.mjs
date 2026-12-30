@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DEFAULT_PODCAST_DOWNLOAD_POLICY,podcastDownloadPolicyFromEnvironment} from '../desktop/podcast-download-policy.mjs';
-import {createPodcastSources} from '../desktop/podcast-sources.mjs';
+import {DEFAULT_PODCAST_DOWNLOAD_POLICY,podcastDownloadPolicyFromEnvironment} from '../server/podcast-download-policy.mjs';
+import {createPodcastSources} from '../server/podcast-sources.mjs';
 import {serviceConfig} from '../server/config.mjs';
 
 const total='COCONUT_PODCAST_DOWNLOAD_TIMEOUT_SECONDS',idle='COCONUT_PODCAST_DOWNLOAD_IDLE_TIMEOUT_SECONDS';

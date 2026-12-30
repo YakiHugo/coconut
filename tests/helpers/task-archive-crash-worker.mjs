@@ -15,7 +15,7 @@ if(phase==='enospc')fs.open=async(...args)=>{
 };
 syncBuiltinESMExports();
 function pause(){process.send?.({paused:phase});return new Promise(()=>{});}
-const {createTaskStore}=await import('../../desktop/tasks.mjs');
+const {createTaskStore}=await import('../../server/tasks.mjs');
 const store=await createTaskStore({directory,providers:{ask:async()=>{throw new Error('No provider calls');}}});
 try{await store.archive(id);}catch(error){process.send?.({error:error.taskCode});}
 setInterval(()=>{},1000);

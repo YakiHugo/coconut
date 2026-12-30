@@ -9,11 +9,11 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
-import {startBridge} from '../desktop/server.mjs';
-import {parseDoctorArgs, readDoctorMetadata, diagnoseDevelopment, formatDoctorReport} from '../desktop/doctor.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
+import {startBridge} from '../server/server.mjs';
+import {parseDoctorArgs, readDoctorMetadata, diagnoseDevelopment, formatDoctorReport} from '../server/doctor.mjs';
 
-const CLI = fileURLToPath(new URL('../desktop/doctor.mjs', import.meta.url));
+const CLI = fileURLToPath(new URL('../server/doctor.mjs', import.meta.url));
 const execute = promisify(execFile);
 const PRIVATE = '/private/authored-person/source.txt?token=AUTHORED_SECRET';
 const bridgeHealth = (capabilities = {}) => ({runtime:'desktop-bridge', local_worker:false, paid_processing:false,

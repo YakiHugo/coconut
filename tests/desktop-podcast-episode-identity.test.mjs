@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createPodcastSources, parsePodcastFeed, PODCAST_LIMITS } from '../desktop/podcast-sources.mjs';
-import { createIngestionService } from '../desktop/ingestion-service.mjs';
-import { PublicSourceError } from '../desktop/public-http.mjs';
+import { createPodcastSources, parsePodcastFeed, PODCAST_LIMITS } from '../server/podcast-sources.mjs';
+import { createIngestionService } from '../server/ingestion-service.mjs';
+import { PublicSourceError } from '../server/public-http.mjs';
 
 const showId='699921e13ae08cdf3348fdd6';
 const showUrl=`https://www.xiaoyuzhoufm.com/podcast/${showId}`;

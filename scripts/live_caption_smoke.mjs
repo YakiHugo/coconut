@@ -7,8 +7,8 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
-import {CAPTION_FAILURE_STATUSES,captionDiagnostic} from '../desktop/caption-service.mjs';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
+import {CAPTION_FAILURE_STATUSES,captionDiagnostic} from '../server/caption-service.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
 
 export const SAMPLE_ID='QRS8MkLhQmM';
 export const SAMPLES=Object.freeze({

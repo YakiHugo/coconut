@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createPodcastSources} from '../desktop/podcast-sources.mjs';
+import {createPodcastSources} from '../server/podcast-sources.mjs';
 import {provePodcastSource} from '../scripts/live_podcast_source_closure.mjs';
 
 // All source bytes are authored fixtures. The ingestion, media acquisition,

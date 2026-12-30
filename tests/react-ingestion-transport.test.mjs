@@ -1,5 +1,5 @@
 /** Frontend controller + real Node/Python transport. Inference worker disabled. */
-import test from 'node:test';import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {Readable} from 'node:stream';import {build} from 'esbuild';import {createIngestionExecutor} from '../desktop/ingestion-executor.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {Readable} from 'node:stream';import {build} from 'esbuild';import {createIngestionExecutor} from '../server/ingestion-executor.mjs';
 const compiled=await build({entryPoints:['frontend/app/ingestion-jobs.ts'],bundle:true,format:'esm',platform:'node',write:false});const {createIngestionJobs}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
 test('frontend lost upload receipt recovers exact original task after executor restart',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'coconut-react-operation-'));let child,executor;

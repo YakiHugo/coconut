@@ -2,9 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createVideoAudioService,VideoSourceError,videoSourceErrorDetails} from '../desktop/video-audio-service.mjs';
-import {createIngestionService} from '../desktop/ingestion-service.mjs';
-import {startBridge} from '../desktop/server.mjs';
+import {createVideoAudioService,VideoSourceError,videoSourceErrorDetails} from '../server/video-audio-service.mjs';
+import {createIngestionService} from '../server/ingestion-service.mjs';
+import {startBridge} from '../server/server.mjs';
 const url='https://www.youtube.com/watch?v=abcdefghijk';
 const bytes=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypM4A authored protocol fixture')]);
 const sha256=createHash('sha256').update(bytes).digest('hex');

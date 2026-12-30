@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {startBridge} from '../desktop/server.mjs';
+import {startBridge} from '../server/server.mjs';
 const root=new URL('../',import.meta.url),read=name=>fs.readFileSync(new URL(name,root),'utf8');
 
 test('isolated preload derives path only from a selected File and never returns it to the renderer',async()=>{

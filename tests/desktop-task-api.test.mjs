@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import {createRequire} from 'node:module';
-import {startBridge} from '../desktop/server.mjs';
+import {startBridge} from '../server/server.mjs';
 const require=createRequire(import.meta.url),Tasks=require('../reader/task-client.js');
 const doc={key:'authored',segments:[{id:'a',text:'One authored source.'}],notes:{a:'Private reading note'}};
 const input=()=>Tasks.submission(doc,{revision:'lifetime-1/rev-1',provider:'codex',idempotencyKey:'author-intent-1',consent:true});
@@ -89,7 +89,7 @@ test('unreadable task storage disables tasks but preserves independent reader an
 });
 
 test('packaged task runner resolves summary code from its explicit reader resource directory',async t=>{
- const {createTaskStore}=await import('../desktop/tasks.mjs'),directory=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-task-package-')),reader=path.join(directory,'resources','reader');await fs.mkdir(reader,{recursive:true});
+ const {createTaskStore}=await import('../server/tasks.mjs'),directory=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-task-package-')),reader=path.join(directory,'resources','reader');await fs.mkdir(reader,{recursive:true});
  await fs.copyFile(new URL('../reader/summary.js',import.meta.url),path.join(reader,'summary.js'));await fs.copyFile(new URL('../reader/package.json',import.meta.url),path.join(reader,'package.json'));
  const store=await createTaskStore({directory:path.join(directory,'tasks'),readerDirectory:reader,providers:{ask:async()=>({answer:'Packaged summary',citations:['a']})}});
  t.after(async()=>{await store.shutdown();await fs.rm(directory,{recursive:true,force:true});});const receipt=await store.submit(input());
@@ -109,7 +109,7 @@ test('standalone recovery validates completed receipts and returns only independ
 });
 
 test('development bridge restart makes completed results independently retrievable without a browser journal or new inference',async t=>{
- const {startDevelopmentBridge}=await import('../desktop/dev.mjs'),directory=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-dev-result-rescue-'));let calls=0,server;
+ const {startDevelopmentBridge}=await import('../server/dev.mjs'),directory=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-dev-result-rescue-'));let calls=0,server;
  const providers={ask:async()=>{calls++;return {answer:'Persisted development result.',citations:['a']};},status:()=>{throw new Error('No login probes');}};
  t.after(async()=>{if(server)await new Promise(resolve=>server.shutdown(resolve));await fs.rm(directory,{recursive:true,force:true});});
  let running=await startDevelopmentBridge({libraryDirectory:null,port:0,taskDirectory:directory,providers});server=running.server;

@@ -6,9 +6,9 @@ import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import D from '../reader/disfluency.js';
-import {createLibraryStore} from '../desktop/library-store.mjs';
-import {createCleanReadingJobs} from '../desktop/clean-reading-jobs.mjs';
-import {startBridge} from '../desktop/server.mjs';
+import {createLibraryStore} from '../server/library-store.mjs';
+import {createCleanReadingJobs} from '../server/clean-reading-jobs.mjs';
+import {startBridge} from '../server/server.mjs';
 const document=()=>({schema_version:1,key:'one',title:'自写稿',notes:{a:'PRIVATE_NOTE'},project_note:'PRIVATE_PROJECT',ai_answers:[{text:'PRIVATE_AI'}],segments:[{id:'a',start:1,end:5,text:'我我觉得值得认真讨论，然后继续。',speaker:'发言者'}]});
 async function until(fn){for(let i=0;i<200;i++){const result=fn();if(result)return result;await delay(10);}throw Error('timeout');}
 async function fixture(t,prepare){
