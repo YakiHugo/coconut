@@ -6,11 +6,11 @@ import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createLibraryStore} from '../desktop/library-store.mjs';
-import {createSourceMediaStore} from '../desktop/source-media.mjs';
-import {createSourceJobs} from '../desktop/source-jobs.mjs';
-import {createTranscriptReviewJobs} from '../desktop/transcript-review-jobs.mjs';
-import {createTranscriptReviewer} from '../desktop/transcript-review.mjs';
+import {createLibraryStore} from '../server/library-store.mjs';
+import {createSourceMediaStore} from '../server/source-media.mjs';
+import {createSourceJobs} from '../server/source-jobs.mjs';
+import {createTranscriptReviewJobs} from '../server/transcript-review-jobs.mjs';
+import {createTranscriptReviewer} from '../server/transcript-review.mjs';
 import R from '../shared/transcript-review.js';
 
 const episode={title:'Authored episode',source_url:'https://example.test/ep',

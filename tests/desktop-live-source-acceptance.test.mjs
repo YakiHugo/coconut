@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {startBridge} from '../desktop/server.mjs';
-import {createVideoAudioService} from '../desktop/video-audio-service.mjs';
+import {startBridge} from '../server/server.mjs';
+import {createVideoAudioService} from '../server/video-audio-service.mjs';
 import {acceptanceWorkerEnvironment,sourceInput,initialSourceReport,recordSourceReceipt,recordSourceMedia,persistSourceEvidence,runSourceAcceptance} from '../scripts/live_source_acceptance.mjs';
 
 const url='https://www.bilibili.com/video/BV1XNtJ6UEmm';

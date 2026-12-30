@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Coconut from '../reader/core.js';
-import {createPodcastSources} from '../desktop/podcast-sources.mjs';
-import {createIngestionService} from '../desktop/ingestion-service.mjs';
-import {createCaptionService} from '../desktop/caption-service.mjs';
-import {publisherContext} from '../desktop/transcription-context.mjs';
-import {videoSourceHeader} from '../desktop/video-audio-service.mjs';
+import {createPodcastSources} from '../server/podcast-sources.mjs';
+import {createIngestionService} from '../server/ingestion-service.mjs';
+import {createCaptionService} from '../server/caption-service.mjs';
+import {publisherContext} from '../server/transcription-context.mjs';
+import {videoSourceHeader} from '../server/video-audio-service.mjs';
 
 test('Xiaoyuzhou show notes reach a saved audio project and survive transcript attachment without becoming cues',async()=>{
  const eid='0123456789abcdef01234567',url='https://www.xiaoyuzhoufm.com/episode/'+eid;

@@ -1,6 +1,6 @@
 /** Authored publisher metadata and bytes through the real parser/coordinator. */
-import {createPodcastSources} from '../../desktop/podcast-sources.mjs';
-import {createIngestionService} from '../../desktop/ingestion-service.mjs';
+import {createPodcastSources} from '../../server/podcast-sources.mjs';
+import {createIngestionService} from '../../server/ingestion-service.mjs';
 export const feedUrl='https://publisher.example.org/source-discovery.xml';
 export const trackUrl=name=>'https://publisher.example.org/'+name;
 export function captionDefaultsFixture(){

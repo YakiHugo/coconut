@@ -9,9 +9,9 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 import {spawn, spawnSync} from 'node:child_process';
-import {captionSource, captionDiagnostic, CAPTION_FAILURE_STATUSES, captionFailureAvailability} from '../desktop/caption-service.mjs';
-import {createIngestionExecutor} from '../desktop/ingestion-executor.mjs';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
+import {captionSource, captionDiagnostic, CAPTION_FAILURE_STATUSES, captionFailureAvailability} from '../server/caption-service.mjs';
+import {createIngestionExecutor} from '../server/ingestion-executor.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
 const lock=JSON.parse(await readFile(new URL('../desktop/caption-helper-lock.json',import.meta.url),'utf8'));

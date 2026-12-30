@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {identifySpeakers} from '../desktop/speaker-identity.mjs';
+import {identifySpeakers} from '../server/speaker-identity.mjs';
 const doc={notes:{private:'never send'},speaker_identity_evidence:{source_url:'https://publisher.example/episode',speakers:[{id:'voice-b',name:'张元',role:'嘉宾'},{id:'voice-a',name:'陈旌',role:'主持人'}]},segments:[{id:'a1',speaker_id:'voice-a',speaker:'说话人 1',text:'张元，欢迎来到节目。',start:0,end:2,words:[{word:'张元，欢迎来到节目。',start:0,end:2}]},{id:'a2',speaker_id:'voice-a',speaker:'说话人 1',text:'我作为主持人想问一下。',start:2,end:4},{id:'b1',speaker_id:'voice-b',speaker:'说话人 2',text:'大家好，我是张元。',start:4,end:6},{id:'b2',speaker_id:'voice-b',speaker:'说话人 2',text:'我在基金做投资十年。',start:6,end:8}]};
 const response={assignments:[{speaker_id:'voice-a',name:'陈旌',reason:'主持人对嘉宾发问',evidence:[{cue_id:'a1',quote:'欢迎来到节目'},{cue_id:'a2',quote:'作为主持人'}]},{speaker_id:'voice-b',name:'张元',reason:'自我介绍和投资履历',evidence:[{cue_id:'b1',quote:'我是张元'},{cue_id:'b2',quote:'基金做投资'}]}]};
 async function fixture(fn){const directory=await mkdtemp(path.join(tmpdir(),'coconut-identities-'));try{await fn(directory);}finally{await rm(directory,{recursive:true,force:true});}}
@@ -35,13 +35,13 @@ test('recording-wide naming cannot rename an excluded chunk cue with a colliding
 }));
 
 test('pre-ASR metadata extraction accepts literal roster and terms, excludes discussed people from voices',()=>fixture(async directory=>{
- const {prepareContext}=await import('../desktop/speaker-identity.mjs');const d={title:'对话张元，与王弘的十年',transcription_context:{source_url:'https://publisher.example/ep',description:'Voices：张元｜投资人；陈旌｜主持人。话题：Manus、王弘。'}};
+ const {prepareContext}=await import('../server/speaker-identity.mjs');const d={title:'对话张元，与王弘的十年',transcription_context:{source_url:'https://publisher.example/ep',description:'Voices：张元｜投资人；陈旌｜主持人。话题：Manus、王弘。'}};
  const r=await prepareContext(d,{directory,provider:'codex',providers:{structured:async()=>({roster_complete:true,participants:[{name:'张元',role:'嘉宾',quote:'张元｜投资人'},{name:'陈旌',role:'主持人',quote:'陈旌｜主持人'}],terms:[{term:'Manus',quote:'话题：Manus'},{term:'虚构拼写',quote:'话题：Manus'}]})}});
  assert.deepEqual(r.speaker_identity_evidence.speakers.map(x=>x.name),['张元','陈旌']);assert.equal(r.speaker_identity_evidence.expected_speakers,2);assert.deepEqual(r.transcription_glossary.map(x=>x.term),['Manus']);assert.equal(d.speaker_identity_evidence,undefined);
 }));
 
 test('a partial roster drops the old automatic count and preserves sourced vocabulary',()=>fixture(async directory=>{
- const {prepareContext}=await import('../desktop/speaker-identity.mjs');
+ const {prepareContext}=await import('../server/speaker-identity.mjs');
  const source='https://publisher.example/ep', existing={term:'Claude Code',source};
  const input={title:'对话张元',transcription_context:{source_url:source,description:'嘉宾张元讲 Manus。'},
   speaker_identity_evidence:{metadata_status:'automatic_unreviewed',expected_speakers:2,speakers:[{name:'张元'}]},

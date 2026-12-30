@@ -3,7 +3,7 @@
 import {readFile,writeFile,mkdir,stat,realpath,rename} from 'node:fs/promises';
 import {createHash,randomUUID} from 'node:crypto';
 import path from 'node:path';
-import {createCleanReadingPlanner} from '../desktop/clean-reading.mjs';
+import {createCleanReadingPlanner} from '../server/clean-reading.mjs';
 const [input,output,...args]=process.argv.slice(2),options={};
 const usage='Usage: node scripts/prepare-clean-reading.mjs SOURCE.json NEW_READING.json [--audio FILE] [--work DIR] [--fallback codex] [--model ID] [--python PATH]';
 if(!input||!output||path.resolve(input)===path.resolve(output))throw Error(usage);

@@ -9,9 +9,9 @@
     "test:browser": "pnpm run test:react-browser && pnpm run test:react-matrix && pnpm run test:react-palette-browser",
     "test:readability": "node --test --test-concurrency=1 tests/transcript-resources.test.cjs tests/desktop-readability-jobs.test.mjs tests/react-readability-controller.test.mjs tests/react-readability-status.test.mjs tests/desktop-video-audio.test.mjs && node tests/react-readability-browser.mjs",
     "test:desktop": "node --test --test-concurrency=1 tests/desktop-*.test.mjs",
-    "start:light": "node desktop/server.mjs",
+    "start:light": "node server/server.mjs",
     "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
-    "doctor": "node desktop/doctor.mjs",
+    "doctor": "node server/doctor.mjs",
     "test:tasks": "node --test --test-concurrency=1 tests/desktop-dev.test.mjs tests/desktop-doctor.test.mjs tests/desktop-server.test.mjs tests/desktop-tasks.test.mjs tests/desktop-task-api.test.mjs tests/desktop-task-checkpoints.test.mjs",
     "test:podcast-live": "node tests/podcast-public-smoke.mjs",
     "build:reader-ui": "node scripts/build-reader-ui.mjs",
@@ -22,7 +22,7 @@
     "test:react-palette-browser": "node --test tests/react-reading-palette-browser.mjs",
     "test:transcript-review": "node --test --test-concurrency=1 tests/transcript-review.test.cjs tests/desktop-transcript-review.test.mjs tests/desktop-transcript-review-jobs.test.mjs && node tests/react-transcript-review-browser.mjs",
     "test:cleanup": "python3 -m unittest tests.test_transcript_cleanup tests.test_transcript_boundaries && node --test tests/reader-disfluency.test.mjs tests/reader-cleanup-import.test.mjs tests/react-cleanup.test.mjs tests/clean-reading.test.mjs tests/desktop-clean-reading-identity.test.mjs tests/desktop-clean-reading-jobs.test.mjs tests/desktop-reading-fallback.test.mjs && node tests/react-cleanup-browser.mjs && node tests/react-clean-reading-panel-browser.mjs",
-    "dev:bridge": "node desktop/dev.mjs",
+    "dev:bridge": "node server/dev.mjs",
     "test:dev": "node --test tests/vite-development.test.mjs && node tests/vite-development-browser.mjs"
   },
   "devDependencies": {

@@ -4,9 +4,9 @@ import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {CODEX_DISABLED, CLAUDE_REQUIRED_FLAGS, createProviders, runCommand} from '../desktop/providers.mjs';
-import {createTranslator} from '../desktop/translation.mjs';
-import {startBridge} from '../desktop/server.mjs';
+import {CODEX_DISABLED, CLAUDE_REQUIRED_FLAGS, createProviders, runCommand} from '../server/providers.mjs';
+import {createTranslator} from '../server/translation.mjs';
+import {startBridge} from '../server/server.mjs';
 
 const question = {consent:true,provider:'codex',question:'Explain',language:'zh',segments:[{id:'stable-cue',text:'Source'}]};
 const answer = {answer:'Explanation',citations:['stable-cue']};

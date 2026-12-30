@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,rm} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {chromium,expect} from '@playwright/test';
-import {startBridge} from '../desktop/server.mjs';
+import {startBridge} from '../server/server.mjs';
 import {captionDefaultsFixture,feedUrl,trackUrl} from './fixtures/caption-defaults.mjs';
 const directory=await mkdtemp(path.join(os.tmpdir(),'coconut-defaults-')),output=process.env.COCONUT_REACT_ARTIFACTS||'/tmp/coconut-caption-defaults-artifacts';
 let browser,server;const errors=[],requests=[];

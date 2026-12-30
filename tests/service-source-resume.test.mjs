@@ -7,11 +7,11 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createLibraryStore} from '../desktop/library-store.mjs';
-import {createSourceMediaStore} from '../desktop/source-media.mjs';
-import {createSourceJobs} from '../desktop/source-jobs.mjs';
-import {createPublicFetcher} from '../desktop/public-http.mjs';
-import {createPodcastSources} from '../desktop/podcast-sources.mjs';
+import {createLibraryStore} from '../server/library-store.mjs';
+import {createSourceMediaStore} from '../server/source-media.mjs';
+import {createSourceJobs} from '../server/source-jobs.mjs';
+import {createPublicFetcher} from '../server/public-http.mjs';
+import {createPodcastSources} from '../server/podcast-sources.mjs';
 
 // Only the socket destination is injected. Exercise real HTTP responses,
 // interrupted streams, the SQLite task ledger and private media files together.

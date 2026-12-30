@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm,readdir,readFile,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {createDevelopmentCaptionHelper} from '../desktop/development-captions.mjs';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
-import {diagnoseDevelopment,formatDoctorReport} from '../desktop/doctor.mjs';
+import {createDevelopmentCaptionHelper} from '../server/development-captions.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
+import {diagnoseDevelopment,formatDoctorReport} from '../server/doctor.mjs';
 const url='https://x.com/example/status/123456';
 const version={status:'ok',protocol:1,version:'2026.08.19',publicExtraction:true,guardProtocol:1,tlsRootsVerified:true,ownerLocalVideoProtocol:1,developmentProviders:['x','youtube','bilibili']};
 const caption={status:'ok',source:{url,id:'123456',title:'Authored protocol fixture',extractor:'twitter',language:'en',automatic:false,translated:false,live:false,duration:2},track:{language:'en',captionMethod:'platform_provided',languageBasis:'single_track'},format:'vtt',captionBase64:Buffer.from('WEBVTT\n\n00:00.000 --> 00:02.000\nAn authored original sentence.\n').toString('base64')};
@@ -110,7 +110,7 @@ test('dependency failures flow through HTTP and doctor without attempting extrac
 });
 
 test('development guidance uses hashed runtime-only pins and displays only safe actual versions',async()=>{
- const {captionSetupGuidance}=await import('../desktop/caption-setup-guidance.mjs');
+ const {captionSetupGuidance}=await import('../server/caption-setup-guidance.mjs');
  const lock=JSON.parse(await readFile(new URL('../desktop/caption-helper-lock.json',import.meta.url),'utf8'));
  const requirements=await readFile(new URL('../desktop/development-caption-requirements.txt',import.meta.url),'utf8');
  const lines=requirements.split('\n').filter(line=>line&&!line.startsWith('#'));assert.equal(lines.length,2);
@@ -176,7 +176,7 @@ test('owner-only caption proxy crosses isolated protocol, never Web overrides or
 });
 
 test('invalid proxy configuration fails closed before spawning and missing protocol cannot silently go direct',async t=>{
- const {validateCaptionProxy}=await import('../desktop/development-captions.mjs');
+ const {validateCaptionProxy}=await import('../server/development-captions.mjs');
  for(const proxy of ['',false,{},'http://127.1:7897','http://localhost:7897','http://127.0.0.1:0','http://127.0.0.1:65536','http://127.0.0.1:7897?x','http://secret:password@127.0.0.1:7897','socks5://127.0.0.1:7897','https://127.0.0.1:7897','http://192.168.0.1:7897']){
   assert.throws(()=>createDevelopmentCaptionHelper({python:'/never/spawn',proxy}),e=>e.code==='CAPTION_PROXY_CONFIGURATION'&&!/secret|password/.test(e.message));
  }

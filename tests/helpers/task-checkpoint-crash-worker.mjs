@@ -1,4 +1,4 @@
-import {createTaskStore} from '../../desktop/tasks.mjs';
+import {createTaskStore} from '../../server/tasks.mjs';
 let calls=0;
 const store=await createTaskStore({directory:process.argv[2],providers:{ask:async data=>{
  calls++;

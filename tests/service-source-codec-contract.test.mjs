@@ -12,12 +12,12 @@ import {randomUUID,createHash} from 'node:crypto';
 import http from 'node:http';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createTranscriber} from '../desktop/transcriber.mjs';
-import {createSourceJobs} from '../desktop/source-jobs.mjs';
-import {createSourceMediaStore} from '../desktop/source-media.mjs';
-import {createLibraryStore} from '../desktop/library-store.mjs';
-import {createPublicFetcher} from '../desktop/public-http.mjs';
-import {createPodcastSources} from '../desktop/podcast-sources.mjs';
+import {createTranscriber} from '../server/transcriber.mjs';
+import {createSourceJobs} from '../server/source-jobs.mjs';
+import {createSourceMediaStore} from '../server/source-media.mjs';
+import {createLibraryStore} from '../server/library-store.mjs';
+import {createPublicFetcher} from '../server/public-http.mjs';
+import {createPodcastSources} from '../server/podcast-sources.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url)),python=process.env.COCONUT_CODEC_PYTHON||'python3';
 const options={timeout:60000};

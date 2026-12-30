@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {expect} from '@playwright/test';
-import {startBridge} from '../../desktop/server.mjs';
+import {startBridge} from '../../server/server.mjs';
 import {audioFirstFixture,sourceFeed,audioFirstTrack,audioFirstMedia} from '../fixtures/source-discovery.mjs';
 export async function audioFirstBrowser({browser,width,directory,output}){
  const fixture=audioFirstFixture(),forbidden=[],errors=[],requests=[];

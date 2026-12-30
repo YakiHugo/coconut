@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import D from '../reader/disfluency.js';
-import {createCleanReadingPlanner,mergeReadingEdits,readingSource} from '../desktop/clean-reading.mjs';
+import {createCleanReadingPlanner,mergeReadingEdits,readingSource} from '../server/clean-reading.mjs';
 test('merging rule/fallback masks keeps generated marks at the same visible boundary',()=>{
  const doc={key:'x',segments:[{id:'a',start:0,end:3,text:'今天，嗯，然后继续。'}]};
  const edits=mergeReadingEdits(doc,{decisions:[{cue_id:'a',from:2,to:5,action:'hide',reason:'pause'},{cue_id:'a',from:4,to:6,action:'hide',reason:'comma'}],marks:[{cue_id:'a',at:5,mark:'。',reason:'boundary',method:'rule'}]});

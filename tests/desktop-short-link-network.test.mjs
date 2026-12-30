@@ -87,9 +87,9 @@ async function postIngestion(origin,url){
 test('B23 Fake-IP reaches one HTTPS hop through default and configured entry networks',async t=>{
  const ambient=ambientProxy(t);
  const {requests,lookups,redirects}=mockSourceNetwork(t);
- const {createCaptionShortLinkResolver}=await import('../desktop/caption-short-link.mjs');
- const {startBridge}=await import('../desktop/server.mjs');
- const {startDevelopmentBridge}=await import('../desktop/dev.mjs');
+ const {createCaptionShortLinkResolver}=await import('../server/caption-short-link.mjs');
+ const {startBridge}=await import('../server/server.mjs');
+ const {startDevelopmentBridge}=await import('../server/dev.mjs');
  const {startDesktopService}=await import('../desktop/full-service.mjs');
  const entries=[
   {name:'low-level bridge defaults to explicit direct',kind:'bridge',proxyEnv:directEnv},
@@ -193,8 +193,8 @@ test('B23 Fake-IP reaches one HTTPS hop through default and configured entry net
 
 test('SOCKS source configuration stays lazy and fails its first short-link use without fallback',async t=>{
  const {requests,lookups}=mockSourceNetwork(t);
- const {createCaptionShortLinkResolver}=await import('../desktop/caption-short-link.mjs');
- const {startDevelopmentBridge}=await import('../desktop/dev.mjs');
+ const {createCaptionShortLinkResolver}=await import('../server/caption-short-link.mjs');
+ const {startDevelopmentBridge}=await import('../server/dev.mjs');
  const network={mode:'environment',environment:{ALL_PROXY:'socks5://127.0.0.1:7897'}};
  const resolver=createCaptionShortLinkResolver({ownerNetwork:network});
  assert.deepEqual(requests,[]);
@@ -220,7 +220,7 @@ test('SOCKS source configuration stays lazy and fails its first short-link use w
 });
 
 test('entry-provided short-link resolvers remain injectable',async t=>{
- const {startDevelopmentBridge}=await import('../desktop/dev.mjs');
+ const {startDevelopmentBridge}=await import('../server/dev.mjs');
  const {startDesktopService}=await import('../desktop/full-service.mjs');
  for(const kind of ['development','desktop']){
   await t.test(kind,async t=>{

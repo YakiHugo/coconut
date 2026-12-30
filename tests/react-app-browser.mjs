@@ -1,8 +1,8 @@
 import {backupLibrary,openSettings,closeSettings} from './helpers/settings-browser.mjs';
 /** Authored-only production React entry. All external network and inference denied. */
 import assert from 'node:assert/strict';
-import {openOriginal} from './helpers/open-original.mjs';import {startDevelopmentBridge} from '../desktop/dev.mjs';import {tmpdir} from 'node:os';import {readFile,mkdir,writeFile,mkdtemp,rm} from 'node:fs/promises';import path from 'node:path';import {chromium,expect} from '@playwright/test';
-import {parsePublisherTranscript} from '../desktop/podcast-sources.mjs';
+import {openOriginal} from './helpers/open-original.mjs';import {startDevelopmentBridge} from '../server/dev.mjs';import {tmpdir} from 'node:os';import {readFile,mkdir,writeFile,mkdtemp,rm} from 'node:fs/promises';import path from 'node:path';import {chromium,expect} from '@playwright/test';
+import {parsePublisherTranscript} from '../server/podcast-sources.mjs';
 const output=process.env.COCONUT_REACT_ARTIFACTS||'/tmp/coconut-react-authored',directory=await mkdtemp(path.join(tmpdir(),'coconut-react-source-'));
 let server,origin;
 let browser;const geometry=[];function wav(){const data=Buffer.alloc(44+16000*2);data.write('RIFF');data.writeUInt32LE(data.length-8,4);data.write('WAVEfmt ',8);data.writeUInt32LE(16,16);data.writeUInt16LE(1,20);data.writeUInt16LE(1,22);data.writeUInt32LE(8000,24);data.writeUInt32LE(16000,28);data.writeUInt16LE(2,32);data.writeUInt16LE(16,34);data.write('data',36);data.writeUInt32LE(data.length-44,40);return data;}

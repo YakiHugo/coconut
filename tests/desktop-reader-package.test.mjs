@@ -13,30 +13,31 @@ const root=fileURLToPath(new URL('../',import.meta.url)),execute=promisify(execF
 async function layout(t,kind,{boundary=true}={}) {
   const work=await mkdtemp(path.join(tmpdir(),'coconut-reader-modules-'));
   t.after(()=>rm(work,{recursive:true,force:true}));
-  let app,reader;
+  let app,serverDir,reader;
   if(kind==='source'){
-    app=path.join(work,'source/desktop');reader=path.join(work,'source/reader');
+    app=path.join(work,'source/desktop');serverDir=path.join(work,'source/server');reader=path.join(work,'source/reader');
   }else{
     const resources=path.join(work,kind==='direct'?'direct/desktop/dist/Coconut-darwin-arm64/Coconut.app/Contents/Resources':'extracted/Coconut.app/Contents/Resources');
     // A plain directory models package scope only; real ASAR is checked in CI.
-    app=path.join(resources,'app.asar');reader=path.join(resources,'reader');
+    app=path.join(resources,'app.asar');serverDir=path.join(resources,'server');reader=path.join(resources,'reader');
     if(kind==='direct'){
       const desktop=path.join(work,'direct/desktop');await mkdir(desktop,{recursive:true});
       await copyFile(path.join(root,'desktop/package.json'),path.join(desktop,'package.json'));
     }
   }
-  await mkdir(app,{recursive:true});await mkdir(reader,{recursive:true});
+  await mkdir(app,{recursive:true});await mkdir(serverDir,{recursive:true});await mkdir(reader,{recursive:true});
   await writeFile(path.join(app,'package.json'),JSON.stringify({type:'module'}));
-  for(const name of ['podcast-sources.mjs','podcast-download-policy.mjs','public-http.mjs','source-network.mjs','podcast-xml.mjs','caption-service.mjs','transcription-context.mjs','local-media.mjs'])await copyFile(path.join(root,'desktop',name),path.join(app,name));
+  for(const name of ['podcast-sources.mjs','podcast-download-policy.mjs','public-http.mjs','source-network.mjs','podcast-xml.mjs','caption-service.mjs','transcription-context.mjs'])await copyFile(path.join(root,'server',name),path.join(serverDir,name));
+  await copyFile(path.join(root,'desktop/local-media.mjs'),path.join(app,'local-media.mjs'));
   const entries=['index.html'];
   const index=(await Promise.all(entries.map(entry=>readFile(path.join(root,'reader',entry),'utf8')))).join('\n');
   const scripts=[...index.matchAll(/<(?:script|link|img)\b[^>]*\b(?:src|href)="([^"]+)"/g)].map(match=>match[1].split('?')[0]);
   for(const name of [...entries,...new Set(scripts),...(boundary?['package.json']:[])])await copyFile(path.join(root,'reader',name),path.join(reader,name));
-  return {app,reader};
+  return {app,serverDir,reader};
 }
-async function loadReader({app,reader}) {
-  const source=pathToFileURL(path.join(app,'podcast-sources.mjs')).href;
-  const caption=pathToFileURL(path.join(app,'caption-service.mjs')).href;
+async function loadReader({app,serverDir,reader}) {
+  const source=pathToFileURL(path.join(serverDir,'podcast-sources.mjs')).href;
+  const caption=pathToFileURL(path.join(serverDir,'caption-service.mjs')).href;
   const media=pathToFileURL(path.join(app,'local-media.mjs')).href;
   const code=`import assert from 'node:assert/strict';
     import {parsePublisherTranscript} from ${JSON.stringify(source)};
@@ -104,10 +105,10 @@ test('canonical adapter is staged exactly and missing or corrupted packaged byte
 
 test('readability worker and shared planner retain their module boundary in packaged layouts',async t=>{
  for(const kind of ['source','direct','extracted']){
-  const {app}=await layout(t,kind),shared=path.resolve(app,'../shared');await mkdir(shared,{recursive:true});
+  const {serverDir}=await layout(t,kind),shared=path.resolve(serverDir,'../shared');await mkdir(shared,{recursive:true});
   for(const name of ['package.json','transcript-resources.js'])await copyFile(path.join(root,'shared',name),path.join(shared,name));
-  await copyFile(path.join(root,'desktop/readability-jobs.mjs'),path.join(app,'readability-jobs.mjs'));
-  const code=`import assert from 'node:assert/strict';import {createReadabilityJobs} from ${JSON.stringify(pathToFileURL(path.join(app,'readability-jobs.mjs')).href)};assert.equal(typeof createReadabilityJobs,'function');`;
+  await copyFile(path.join(root,'server/readability-jobs.mjs'),path.join(serverDir,'readability-jobs.mjs'));
+  const code=`import assert from 'node:assert/strict';import {createReadabilityJobs} from ${JSON.stringify(pathToFileURL(path.join(serverDir,'readability-jobs.mjs')).href)};assert.equal(typeof createReadabilityJobs,'function');`;
   await execute(process.execPath,['--input-type=module','-e',code]);
  }
  const packaging=await readFile(path.join(root,'desktop/package.mjs'),'utf8');

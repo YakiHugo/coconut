@@ -4,10 +4,10 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {chromium,expect} from '@playwright/test';
-import {createLibraryStore} from '../desktop/library-store.mjs';
-import {createCleanReadingJobs} from '../desktop/clean-reading-jobs.mjs';
-import {createCleanReadingPlanner} from '../desktop/clean-reading.mjs';
-import {startBridge} from '../desktop/server.mjs';
+import {createLibraryStore} from '../server/library-store.mjs';
+import {createCleanReadingJobs} from '../server/clean-reading-jobs.mjs';
+import {createCleanReadingPlanner} from '../server/clean-reading.mjs';
+import {startBridge} from '../server/server.mjs';
 
 const directory=await mkdtemp(path.join(tmpdir(),'coconut-clean-panel-test-'));
 const library=await createLibraryStore({directory:path.join(directory,'library')});

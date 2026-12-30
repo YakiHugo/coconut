@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { readFile } from 'node:fs/promises';
 import { createPodcastSmokeDiagnostics } from './helpers/podcast-smoke-diagnostics.mjs';
-import { createPodcastSources } from '../desktop/podcast-sources.mjs';
+import { createPodcastSources } from '../server/podcast-sources.mjs';
 const url='https://publisher.example.org/feed.xml';
 const lookup=async()=>[{address:'93.184.216.34',family:4}];
 function transport(responses) {

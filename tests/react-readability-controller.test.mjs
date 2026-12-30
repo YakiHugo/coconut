@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {build} from 'esbuild';import {mkdtemp,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {createRequire} from 'node:module';import {randomUUID} from 'node:crypto';import {Readable} from 'node:stream';
-import {createReadabilityJobs} from '../desktop/readability-jobs.mjs';
+import {createReadabilityJobs} from '../server/readability-jobs.mjs';
 const require=createRequire(import.meta.url),directory=await mkdtemp(path.join(tmpdir(),'readability-controller-'));
 const bundle=await build({entryPoints:['frontend/app/readability-controller.ts'],bundle:true,format:'cjs',platform:'node',write:false});await writeFile(path.join(directory,'controller.cjs'),bundle.outputFiles[0].contents);const {createReadabilityController}=require(path.join(directory,'controller.cjs'));
 const base=()=>({key:'source',title:'访谈',segments:[{id:'a',start:0,end:2,text:'我们开始吧',speaker:null}],notes:{a:'原笔记'},provenance:{kind:'automatic_subtitles'}});

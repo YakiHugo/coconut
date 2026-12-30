@@ -1,6 +1,6 @@
 import {readHelperMedia,cleanupHelperMedia} from './caption-helper-media.mjs';
-import {validateSourceNetwork,helperNetworkEnvironment} from './source-network.mjs';
-import {captionSource,captionLanguages,CAPTION_FAILURE_STATUSES,captionDiagnostic} from './caption-service.mjs';
+import {validateSourceNetwork,helperNetworkEnvironment} from '../server/source-network.mjs';
+import {captionSource,captionLanguages,CAPTION_FAILURE_STATUSES,captionDiagnostic} from '../server/caption-service.mjs';
 /**
  * Only pinned bytes, fixed protocol operations, no inherited credentials or shell.
  * The authored-fixture operation is an internal CI seam, never a bridge route.

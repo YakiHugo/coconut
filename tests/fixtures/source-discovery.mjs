@@ -1,6 +1,6 @@
 /** Authored bytes, real public-source parser and ingestion coordinator. No external I/O. */
-import {createPodcastSources} from '../../desktop/podcast-sources.mjs';
-import {createIngestionService} from '../../desktop/ingestion-service.mjs';
+import {createPodcastSources} from '../../server/podcast-sources.mjs';
+import {createIngestionService} from '../../server/ingestion-service.mjs';
 export const sourceFeed='https://publisher.example.org/source-discovery.xml';
 export const frenchTrack='https://publisher.example.org/french.vtt';
 export const unlabelledTrack='https://publisher.example.org/unlabelled.vtt';

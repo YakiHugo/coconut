@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {startBridge} from '../desktop/server.mjs';
+import {startBridge} from '../server/server.mjs';
 async function setup(t,enabled=true){const directory=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-library-api-'));const server=await startBridge({port:0,...enabled?{libraryDirectory:directory}:{},providers:{status(){throw Error('No CLI probing');}}});t.after(async()=>{await new Promise(resolve=>server.shutdown(resolve));await fs.rm(directory,{recursive:true,force:true});});const origin=`http://127.0.0.1:${server.address().port}`;return {origin,server,get:url=>fetch(origin+url),post:(data,headers={Origin:origin,'Content-Type':'application/json'})=>fetch(origin+'/api/v1/library/commit',{method:'POST',headers,body:JSON.stringify(data)})};}
 test('opt-in discovery never claims browser migration or changes default reader authority',async t=>{const {get}=await setup(t,false);const status=await(await get('/api/v1/library')).json();assert.equal(status.enabled,false);assert.equal(status.browserMigration,'not_started');assert.equal((await get('/api/health')).status,200);assert.equal((await get('/api/v1/library/catalog?protocolVersion=1')).status,503);});
 test('versioned API persists snapshots and handles catalog, conflicts, unknown keys and origin boundaries',async t=>{
@@ -38,7 +38,7 @@ test('catalog continuation requires identity and sequence; request bodies are by
 });
 test('older Node capability gate does not load SQLite or prevent serving the reader',async()=>{
  const {spawnSync}=await import('node:child_process');
- const script=`Object.defineProperty(process.versions,'node',{value:'22.0.0'});const {startBridge}=await import('./desktop/server.mjs');const server=await startBridge({port:0,libraryDirectory:'/unused-runtime-gated-library'});const origin='http://127.0.0.1:'+server.address().port;const status=await(await fetch(origin+'/api/v1/library')).json();if(status.enabled||status.unavailable.code!=='runtime_unsupported'||(await fetch(origin+'/')).status!==200)process.exitCode=1;await new Promise(resolve=>server.shutdown(resolve));`;
+ const script=`Object.defineProperty(process.versions,'node',{value:'22.0.0'});const {startBridge}=await import('./server/server.mjs');const server=await startBridge({port:0,libraryDirectory:'/unused-runtime-gated-library'});const origin='http://127.0.0.1:'+server.address().port;const status=await(await fetch(origin+'/api/v1/library')).json();if(status.enabled||status.unavailable.code!=='runtime_unsupported'||(await fetch(origin+'/')).status!==200)process.exitCode=1;await new Promise(resolve=>server.shutdown(resolve));`;
  const result=spawnSync(process.execPath,['--input-type=module','-e',script],{cwd:new URL('..',import.meta.url),encoding:'utf8',timeout:10000});assert.equal(result.status,0,result.stderr);
 });
 test('malformed UTF-8 is rejected before any receipt or mutation',async t=>{

@@ -5,7 +5,7 @@ import {mkdir,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {chromium,expect} from '@playwright/test';
-import {startBridge} from '../desktop/server.mjs';
+import {startBridge} from '../server/server.mjs';
 import {audioFirstBrowser} from './helpers/audio-first-browser.mjs';
 import {sourceDiscoveryFixture,sourceFeed,frenchTrack,upgradeTrack} from './fixtures/source-discovery.mjs';
 async function chooseTrack(episode,label){

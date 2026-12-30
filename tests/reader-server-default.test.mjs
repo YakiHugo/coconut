@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {build} from 'esbuild';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
 import {transactionDouble} from './helpers/indexeddb-transaction-double.mjs';
 const require=createRequire(import.meta.url),provider=require('../reader/storage-provider.js'),canonical=require('../reader/canonical-library.js'),pipeline=require('../reader/library-store.js'),core=require('../reader/core.js');
 const compiled=await build({entryPoints:['frontend/app/store.ts'],bundle:true,format:'esm',platform:'node',write:false});

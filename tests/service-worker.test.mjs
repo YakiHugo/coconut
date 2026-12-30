@@ -5,7 +5,7 @@ import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createTranscriber} from '../server/transcription.mjs';
+import {createTranscriber} from '../server/transcriber.mjs';
 import {serviceConfig} from '../server/config.mjs';
 import {startService} from '../server/main.mjs';
 const python=execFileSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
@@ -58,7 +58,7 @@ test('malformed worker output and missing Python are explicit failures',async t=
 test('parent death terminates the real task parent-control path without an orphan',async t=>{
  const data=await directory(t),script=path.join(data,'held.py'),pidFile=path.join(data,'pid');
  await writeFile(script,`import sys,time,os\nsys.path.insert(0,${JSON.stringify(process.cwd())})\nimport transcription\ntranscription.probe=lambda _: {'available':True}\ndef held(request, *, pipeline_options):\n assert pipeline_options['cancel_event'].is_set() is False\n open(${JSON.stringify(pidFile)},'w').write(str(os.getpid()))\n transcription.emit(phase='recognize')\n time.sleep(30)\ntranscription.run=held\ntranscription.main()\n`);
- const module=new URL('../server/transcription.mjs',import.meta.url).href;
+ const module=new URL('../server/transcriber.mjs',import.meta.url).href;
  const child=spawn(process.execPath,['--input-type=module','-e',`import {createTranscriber} from ${JSON.stringify(module)};await createTranscriber(${JSON.stringify({python,profile:{backend:'authored'},scriptPath:script})}).run(${JSON.stringify({inputPath:path.join(data,'audio'),workDirectory:data,sha256:'a'.repeat(64)})});`],{stdio:['ignore','ignore','ignore']});t.after(()=>child.kill('SIGKILL'));
  let pid;for(let i=0;i<100;i++){try{pid=Number(await readFile(pidFile,'utf8'));if(pid)break;}catch{}await delay(20);}assert.ok(pid);child.kill('SIGKILL');
  let gone=false;for(let i=0;i<100;i++){try{process.kill(pid,0);}catch{gone=true;break;}await delay(20);}assert.equal(gone,true);
@@ -81,7 +81,7 @@ test('existing text alignment uses explicit operation and independent probe with
 });
 
 test('transcriber spawns Python with allowlisted environment excluding owner token and API keys',async t=>{
- const {transcriberEnvironment}=await import('../desktop/transcriber.mjs');
+ const {transcriberEnvironment}=await import('../server/transcriber.mjs');
  const filtered=transcriberEnvironment({
   PATH:'/usr/bin:/bin',HOME:'/tmp/home',TMPDIR:'/tmp',LANG:'en_US.UTF-8',
   COCONUT_VAD_MODEL:'/models/vad.onnx',MLX_METAL_DEBUG:'1',PYTORCH_ENABLE_MPS_FALLBACK:'1',

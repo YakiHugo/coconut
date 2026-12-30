@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {Readable,Writable} from 'node:stream';
-import {startBridge} from '../desktop/server.mjs';
-import {createLibraryStore} from '../desktop/library-store.mjs';
-import {createSourceMediaStore} from '../desktop/source-media.mjs';
+import {startBridge} from '../server/server.mjs';
+import {createLibraryStore} from '../server/library-store.mjs';
+import {createSourceMediaStore} from '../server/source-media.mjs';
 import shared from '../shared/source-media.js';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const doc={key:'podcast:one',title:'Episode',source_url:'https://example.com/episode',podcast_source:{kind:'direct_media',media_url:'https://example.com/audio.mp3',media_kind:'audio'},segments:[]};
@@ -147,7 +147,7 @@ test('post-commit observer notification failure cannot erase a durable receipt',
 });
 
 test('media budget validates MiB and reserves known lengths before reading either stream',async t=>{
- const {sourceMediaBudget,SourceMediaCapacityError}=await import('../desktop/source-media.mjs');
+ const {sourceMediaBudget,SourceMediaCapacityError}=await import('../server/source-media.mjs');
  assert.equal(sourceMediaBudget({}),2*1024**3);
  assert.equal(sourceMediaBudget({COCONUT_SOURCE_MEDIA_BUDGET_MIB:'123'}),123*1024**2);
  for(const invalid of ['0','-1','abc','1.5','9999999999999'])assert.throws(()=>sourceMediaBudget({COCONUT_SOURCE_MEDIA_BUDGET_MIB:invalid}),/BUDGET_MIB/);

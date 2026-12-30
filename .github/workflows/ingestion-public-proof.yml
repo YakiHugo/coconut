@@ -75,7 +75,7 @@ jobs:
       - name: Inspect short public episode candidates without downloading media
         run: |
           node --input-type=module <<'NODE'
-          import {createPodcastSources} from './desktop/podcast-sources.mjs';
+          import {createPodcastSources} from './server/podcast-sources.mjs';
           const sources=createPodcastSources();
           for(const id of ['65e7c944d602439838b530aa','6844f0eb6dbe9284e74ec2a8']){
             try{

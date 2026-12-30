@@ -7,15 +7,15 @@ import vm from 'node:vm';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
-import {libraryLocation,DEVELOPMENT_LIBRARY_DIRECTORY} from '../desktop/library-location.mjs';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
-import {startBridge} from '../desktop/server.mjs';
-import {diagnoseDevelopment,formatDoctorReport} from '../desktop/doctor.mjs';
+import {libraryLocation,DEVELOPMENT_LIBRARY_DIRECTORY} from '../server/library-location.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
+import {startBridge} from '../server/server.mjs';
+import {diagnoseDevelopment,formatDoctorReport} from '../server/doctor.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 async function fixture(t){const dir=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'coconut-startup-')));t.after(()=>fs.rm(dir,{recursive:true,force:true}));return dir;}
 async function stop(server){await new Promise(resolve=>server.shutdown(resolve));}
 async function child(t,dir,{entry='server',library=path.join(dir,'library'),extra=[],entryRoot=root}={}){
- const p=spawn(process.execPath,[...extra,path.join(entryRoot,`desktop/${entry}.mjs`),...(entry==='server'?['--port','0']:[])],{cwd:dir,env:{...process.env,HOME:dir,COCONUT_LIBRARY_DIRECTORY:library,COCONUT_CAPTION_PYTHON:''},stdio:['ignore','pipe','pipe']});
+ const p=spawn(process.execPath,[...extra,path.join(entryRoot,`server/${entry}.mjs`),...(entry==='server'?['--port','0']:[])],{cwd:dir,env:{...process.env,HOME:dir,COCONUT_LIBRARY_DIRECTORY:library,COCONUT_CAPTION_PYTHON:''},stdio:['ignore','pipe','pipe']});
  let output='';p.stdout.on('data',c=>output+=c);p.stderr.on('data',c=>output+=c);
  const exit=once(p,'exit');t.after(async()=>{if(p.exitCode===null&&p.signalCode===null){p.kill('SIGTERM');await exit;}});
  const deadline=Date.now()+12000;let match;while(!(match=output.match(/http:\/\/127\.0\.0\.1:\d+/))&&Date.now()<deadline){if(p.exitCode!==null)throw Error(output);await new Promise(r=>setTimeout(r,20));}assert.ok(match,output);
@@ -56,7 +56,7 @@ test('actual desktop entry passes stable userData library and unchanged task/por
 });
 
 test('actual development CLI keeps repository directory and fixed origin across launches',async t=>{
- const dir=await fixture(t);await fs.cp(path.join(root,'desktop'),path.join(dir,'desktop'),{recursive:true,filter:source=>!source.includes('node_modules')&&!source.includes('/dist')});await fs.cp(path.join(root,'reader'),path.join(dir,'reader'),{recursive:true});await fs.cp(path.join(root,'shared'),path.join(dir,'shared'),{recursive:true});
+ const dir=await fixture(t);await fs.cp(path.join(root,'desktop'),path.join(dir,'desktop'),{recursive:true,filter:source=>!source.includes('node_modules')&&!source.includes('/dist')});await fs.cp(path.join(root,'server'),path.join(dir,'server'),{recursive:true});await fs.cp(path.join(root,'reader'),path.join(dir,'reader'),{recursive:true});await fs.cp(path.join(root,'shared'),path.join(dir,'shared'),{recursive:true});
  const first=await child(t,dir,{entry:'dev',entryRoot:dir,library:''});assert.equal(first.origin,'http://127.0.0.1:8080');
  const read=()=>fetch(first.origin+'/api/v1/library').then(r=>r.json());const initial=await read();assert.equal(initial.enabled,true);
  const health=await fetch(first.origin+'/api/health').then(r=>r.json());assert.equal(health.library_storage.directory,path.join(dir,'.coconut/dev/library'));

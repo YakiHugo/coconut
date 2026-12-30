@@ -1,5 +1,5 @@
-import {createCaptionService} from '../../desktop/caption-service.mjs';
-import {createIngestionService} from '../../desktop/ingestion-service.mjs';
+import {createCaptionService} from '../../server/caption-service.mjs';
+import {createIngestionService} from '../../server/ingestion-service.mjs';
 import {captionFixtureURL,captionFixtureResult} from '../helpers/caption-diagnostics-fixtures.mjs';
 export {captionFixtureURL};
 export function captionContinuityFixture(){

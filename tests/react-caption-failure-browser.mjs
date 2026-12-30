@@ -4,8 +4,8 @@ import {mkdtemp,mkdir,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {chromium,expect} from '@playwright/test';
-import {startBridge} from '../desktop/server.mjs';
-import {createCaptionService} from '../desktop/caption-service.mjs';
+import {startBridge} from '../server/server.mjs';
+import {createCaptionService} from '../server/caption-service.mjs';
 const url='https://www.youtube.com/watch?v=abcdefghijk',requests=[],forbidden=[],errors=[];
 let hold,release,tokenRequired=false;
 const captions=createCaptionService({enabledProviders:['youtube'],helper:{extractCaptions:async request=>{

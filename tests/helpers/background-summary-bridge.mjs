@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {startBridge} from '../../desktop/server.mjs';
-import {CODEX_DISABLED,createProviders} from '../../desktop/providers.mjs';
+import {startBridge} from '../../server/server.mjs';
+import {CODEX_DISABLED,createProviders} from '../../server/providers.mjs';
 
 export const authoredSource=title=>({title,language:'en',notes:{one:'LOCAL NOTE MUST NOT BE SENT'},segments:[
  {id:'one',start:0,end:3,text:'Authored first observation about careful reading.'},

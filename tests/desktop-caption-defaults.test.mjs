@@ -45,7 +45,7 @@ test('explicit empty xml:lang resets inherited language rather than restoring va
  const f=captionDefaultsFixture();f.state.itemLanguage='';f.state.language=null;f.state.tracks=[['unknown.vtt','text/vtt',null]];const episode=await discover(f);assert.equal(episode.language,'');assert.equal(episode.transcript_selection.status,'choice_required');assert.equal(episode.transcripts[0].language,'');await assert.rejects(open(f,episode),/明确选择/);
 });
 test('specific publisher language declarations outrank generic inherited XML language',async()=>{
- const {parsePodcastFeed}=await import('../desktop/podcast-sources.mjs');
+ const {parsePodcastFeed}=await import('../server/podcast-sources.mjs');
  const rss=body=>`<rss xml:lang="fr" xmlns:p="https://podcastindex.org/namespace/1.0"><channel><language>en</language>${body}</channel></rss>`;
  const item=(attrs='',track='')=>`<item ${attrs}><guid>x</guid><p:transcript url="https://publisher.example.org/a.vtt" type="text/vtt" ${track}/></item>`;
  const inherited=parsePodcastFeed(rss(item()),feedUrl).episodes[0];assert.equal(inherited.language,'en');assert.equal(inherited.transcript_selection.status,'default');
@@ -54,7 +54,7 @@ test('specific publisher language declarations outrank generic inherited XML lan
 });
 
 test('missing RSS transcript language follows the dedicated channel language, not episode or transcript XML prose language',async()=>{
- const {parsePodcastFeed}=await import('../desktop/podcast-sources.mjs');
+ const {parsePodcastFeed}=await import('../server/podcast-sources.mjs');
  const episode=parsePodcastFeed(`<rss xmlns:p="https://podcastindex.org/namespace/1.0"><channel><language>en</language><item xml:lang="fr"><guid>x</guid><p:transcript url="https://publisher.example.org/a.vtt" type="text/vtt" xml:lang="de"/></item></channel></rss>`,feedUrl).episodes[0];
  assert.equal(episode.language,'fr');assert.equal(episode.transcripts[0].language,'en');assert.equal(episode.transcripts[0].language_source,'inherited');assert.equal(episode.transcript_selection.status,'choice_required');
 });

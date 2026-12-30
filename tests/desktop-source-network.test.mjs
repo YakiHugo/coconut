@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {sourceNetworkFromEnvironment,validateSourceNetwork,helperNetworkEnvironment} from '../desktop/source-network.mjs';
+import {sourceNetworkFromEnvironment,validateSourceNetwork,helperNetworkEnvironment} from '../server/source-network.mjs';
 
 test('direct default never inherits ambient proxy, trust, credentials or other variables',()=>{
  const env={HTTP_PROXY:'http://private-user:private-password@proxy.example',HTTPS_PROXY:'not a URL',ALL_PROXY:'https://unsupported.example',NO_PROXY:'*',SSL_CERT_FILE:'/private/ca',TOKEN:'private-token'};

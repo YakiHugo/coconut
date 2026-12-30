@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createPodcastSources, parsePodcastFeed, parsePublisherTranscript, publisherFeeds, parseXiaoyuzhouPage, matchAppleEpisode, PODCAST_LIMITS } from '../desktop/podcast-sources.mjs';
-import { parseXml } from '../desktop/podcast-xml.mjs';
+import { createPodcastSources, parsePodcastFeed, parsePublisherTranscript, publisherFeeds, parseXiaoyuzhouPage, matchAppleEpisode, PODCAST_LIMITS } from '../server/podcast-sources.mjs';
+import { parseXml } from '../server/podcast-xml.mjs';
 const dir=new URL('./fixtures/podcasts/',import.meta.url);
 const fixture=name=>readFile(new URL(name,dir),'utf8');
 const feedUrl='https://publisher.example.org/feed.xml';

@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
-import {createLibraryStore} from '../desktop/library-store.mjs';
+import {createLibraryStore} from '../server/library-store.mjs';
 
 const require=createRequire(import.meta.url);
 const canonical=require('../reader/canonical-library.js');

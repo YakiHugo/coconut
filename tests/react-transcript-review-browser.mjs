@@ -4,8 +4,8 @@ import {openOriginal} from './helpers/open-original.mjs';
 import {mkdtemp,rm,mkdir} from 'node:fs/promises';
 import path from 'node:path';import {tmpdir} from 'node:os';
 import {chromium,expect} from '@playwright/test';
-import {startBridge} from '../desktop/server.mjs';
-import {createTranscriptReviewer} from '../desktop/transcript-review.mjs';
+import {startBridge} from '../server/server.mjs';
+import {createTranscriptReviewer} from '../server/transcript-review.mjs';
 const directory=await mkdtemp(path.join(tmpdir(),'coconut-review-browser-'));let browser,server,release,started=false,calls=0;
 const fixture={schema_version:1,key:'review-authored',title:'对话刘元 · 自写校对测试',notes:{a:'原有笔记'},provenance:{kind:'local_asr',speaker_method:'recording-acoustic-v1'},segments:[{id:'a',start:0,end:2,text:'刘源来了。',speaker:'主持人',words:[{word:'刘',start:0,end:.2},{word:'源来了。',start:.2,end:2}]},{id:'b',start:2,end:4,text:'我们有12个人。',speaker:'嘉宾'},{id:'c',start:5,end:7,text:'今天开始',speaker:'嘉宾'},{id:'d',start:7,end:9,text:'正式录音。',speaker:'嘉宾'}]};
 try{

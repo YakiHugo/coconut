@@ -13,8 +13,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {build} from 'esbuild';
 import {chromium,expect} from '@playwright/test';
-import {startDevelopmentBridge} from '../desktop/dev.mjs';
-import {createIngestionExecutor} from '../desktop/ingestion-executor.mjs';
+import {startDevelopmentBridge} from '../server/dev.mjs';
+import {createIngestionExecutor} from '../server/ingestion-executor.mjs';
 
 if(![3,4].includes(process.argv.length)||process.argv[2]!=='--live'||process.argv[3]&&!['bilibili','xiaoyuzhou'].includes(process.argv[3]))throw Error('Explicit --live is required; prepares no dependencies or model.');
 const python=process.env.COCONUT_ASR_PROOF_PYTHON;

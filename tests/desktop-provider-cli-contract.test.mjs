@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {createProviders,CODEX_DISABLED,CLAUDE_REQUIRED_FLAGS} from '../desktop/providers.mjs';
+import {createProviders,CODEX_DISABLED,CLAUDE_REQUIRED_FLAGS} from '../server/providers.mjs';
 
 test('real process transport preserves explicit model, tool denials and stdin-only source',async t=>{
  const directory=await mkdtemp(path.join(tmpdir(),'coconut-fake-cli-'));

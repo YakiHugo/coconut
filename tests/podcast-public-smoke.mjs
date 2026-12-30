@@ -1,7 +1,7 @@
 /** Optional live acceptance: no models, accounts, source text or upstream URLs in logs. */
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createPodcastSources } from '../desktop/podcast-sources.mjs';
+import { createPodcastSources } from '../server/podcast-sources.mjs';
 import { createPodcastSmokeDiagnostics } from './helpers/podcast-smoke-diagnostics.mjs';
 const diagnostics=createPodcastSmokeDiagnostics();
 const sources=createPodcastSources({fetchResource:diagnostics.fetchResource}),signal=AbortSignal.timeout(180000);

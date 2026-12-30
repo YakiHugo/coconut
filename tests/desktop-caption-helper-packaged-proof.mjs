@@ -41,7 +41,7 @@ try {
     // Explicit CI-only public fixture used in the prior bounded live proof. No
     // source text, signed URL, access token or caption artifact is logged/saved.
     const source='https://x.com/VaibhavSisinty/status/2105733670493651236';
-    const {createCaptionService}=await import('../desktop/caption-service.mjs');
+    const {createCaptionService}=await import('../server/caption-service.mjs');
     const helper=createCaptionHelper({resourcesPath,artifact});
     const status=await helper.status();assert.equal(status.ready,true);
     assert.deepEqual(status.providers,['x','youtube','bilibili']);

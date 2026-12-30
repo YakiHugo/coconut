@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import {createHash} from 'node:crypto';
-import { createPublicFetcher, isPublicAddress, publicUrl } from '../desktop/public-http.mjs';
-import {createPodcastSources,parsePodcastFeed} from '../desktop/podcast-sources.mjs';
-import {createCaptionShortLinkResolver} from '../desktop/caption-short-link.mjs';
+import { createPublicFetcher, isPublicAddress, publicUrl } from '../server/public-http.mjs';
+import {createPodcastSources,parsePodcastFeed} from '../server/podcast-sources.mjs';
+import {createCaptionShortLinkResolver} from '../server/caption-short-link.mjs';
 const allowed=new Set(['text/plain']);
 function fakeTransport(responses) {
  const calls=[];

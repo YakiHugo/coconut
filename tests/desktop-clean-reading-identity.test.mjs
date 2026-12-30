@@ -4,7 +4,7 @@ import {copyFile,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/pro
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {cleanReadingIdentity} from '../desktop/clean-reading.mjs';
+import {cleanReadingIdentity} from '../server/clean-reading.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const resourceFiles=['transcript_cleanup.py','transcript_boundaries.py','audio_vad.py','reader/disfluency.js','shared/reading-fallback.js'];
@@ -13,18 +13,15 @@ async function stage(t,kind){
  const work=await realpath(await mkdtemp(path.join(tmpdir(),'coconut-clean-identity-')));
  t.after(()=>rm(work,{recursive:true,force:true}));
  const resources=path.join(work,kind==='source'?'source':'Coconut.app/Contents/Resources');
- // Node can exercise the staged ASAR layout as a directory; Electron supplies
- // the archive filesystem in the finished package.
- const app=path.join(resources,kind==='source'?'desktop':'app.asar');
- await mkdir(app,{recursive:true});
- await writeFile(path.join(app,'package.json'),JSON.stringify({type:'module'}));
- for(const name of moduleFiles)await copyFile(path.join(root,'desktop',name),path.join(app,name));
+ const serverDir=path.join(resources,'server');
+ await mkdir(serverDir,{recursive:true});
+ for(const name of moduleFiles)await copyFile(path.join(root,'server',name),path.join(serverDir,name));
  for(const name of [...resourceFiles,'reader/package.json','shared/package.json']){
   await mkdir(path.dirname(path.join(resources,name)),{recursive:true});
   await copyFile(path.join(root,name),path.join(resources,name));
  }
- const module=await import(pathToFileURL(path.join(app,'clean-reading.mjs')).href);
- return {resources,app,module};
+ const module=await import(pathToFileURL(path.join(serverDir,'clean-reading.mjs')).href);
+ return {resources,app:serverDir,module};
 }
 
 for(const kind of ['source','packaged'])test('real cleanup identity and planner resolve resources in '+kind+' layout',async t=>{

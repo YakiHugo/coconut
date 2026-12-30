@@ -402,7 +402,7 @@ export async function startBridge({port = 8080, host = '127.0.0.1', taskDirector
 }
 if (process.argv[1] && await realpath(process.argv[1]).catch(()=>null) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
-  if (args.length && (args.length !== 2 || args[0] !== '--port')) { console.error('Usage: node desktop/server.mjs [--port 8080]'); process.exit(1); }
+  if (args.length && (args.length !== 2 || args[0] !== '--port')) { console.error('Usage: node server/server.mjs [--port 8080]'); process.exit(1); }
   const [major,minor]=process.versions.node.split('.').map(Number);
   if(major<22||major===22&&minor<21||major===23||major===24&&minor<5){console.error('Coconut requires Node.js 22.21+ or 24.5+ for standard proxy agents.');process.exit(1);}
   const library=libraryLocation({mode:'cli'});

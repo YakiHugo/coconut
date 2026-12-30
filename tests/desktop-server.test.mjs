@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { startBridge } from '../desktop/server.mjs';
+import { startBridge } from '../server/server.mjs';
 
 async function setup(t) {
   const calls = [];

@@ -1,9 +1,9 @@
 /** Authored, offline observations only. No target video or platform requests. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createCaptionService} from '../desktop/caption-service.mjs';
-import {createVideoAudioService} from '../desktop/video-audio-service.mjs';
-import {startBridge} from '../desktop/server.mjs';
+import {createCaptionService} from '../server/caption-service.mjs';
+import {createVideoAudioService} from '../server/video-audio-service.mjs';
+import {startBridge} from '../server/server.mjs';
 import {sourceInput,initialSourceReport,recordSourceReceipt} from '../scripts/live_source_acceptance.mjs';
 const url='https://www.youtube.com/watch?v=abcdefghijk';
 const diagnostic={stage:'metadata',reason:'subtitle_token_required',requests_attempted:1,responses_received:1};

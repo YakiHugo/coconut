@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Readable} from 'node:stream';
 import {EventEmitter} from 'node:events';
-import {createPublicFetcher} from '../desktop/public-http.mjs';
+import {createPublicFetcher} from '../server/public-http.mjs';
 const url='https://www.xiaoyuzhoufm.com/episode/authored';
 function fixture(responses){const calls=[];return {calls,request:(target,options,callback)=>{calls.push({target,options});const req=new EventEmitter();req.end=()=>queueMicrotask(()=>{const value=responses.shift(),res=Readable.from([Buffer.from(value.body||'authored')]);res.statusCode=value.status||200;res.headers=value.headers||{'content-type':'text/html'};callback(res);});return req;}};}
 test('owner platform transport lets the system resolve Fake-IP without preempting the socket',async()=>{

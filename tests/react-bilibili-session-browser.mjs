@@ -1,7 +1,7 @@
 /** Real React/HTTP connection UI with authored credentials; never reads a browser profile. */
 import assert from 'node:assert/strict';
 import {chromium,expect} from '@playwright/test';
-import {startBridge} from '../desktop/server.mjs';
+import {startBridge} from '../server/server.mjs';
 import {mkdtemp,rm} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';

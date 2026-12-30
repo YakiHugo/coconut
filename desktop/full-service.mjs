@@ -1,15 +1,15 @@
 /** Desktop composition: same durable task owner as standalone, fixed loopback/data roots. */
 import path from 'node:path';
 import {readFile} from 'node:fs/promises';
-import {startBridge} from './server.mjs';
-import {sourceMediaBudget} from './source-media.mjs';
-import {transcriptionConfig} from './transcription-config.mjs';
-import {sourceTaskRuntime} from './source-task-runtime.mjs';
-import {createPodcastSources} from './podcast-sources.mjs';
-import {createPublicFetcher} from './public-http.mjs';
-import {createCaptionShortLinkResolver} from './caption-short-link.mjs';
-import {sourceNetworkFromEnvironment,validateSourceNetwork} from './source-network.mjs';
-import {podcastDownloadPolicyFromEnvironment} from './podcast-download-policy.mjs';
+import {startBridge} from '../server/server.mjs';
+import {sourceMediaBudget} from '../server/source-media.mjs';
+import {transcriptionConfig} from '../server/transcription-config.mjs';
+import {sourceTaskRuntime} from '../server/source-task-runtime.mjs';
+import {createPodcastSources} from '../server/podcast-sources.mjs';
+import {createPublicFetcher} from '../server/public-http.mjs';
+import {createCaptionShortLinkResolver} from '../server/caption-short-link.mjs';
+import {sourceNetworkFromEnvironment,validateSourceNetwork} from '../server/source-network.mjs';
+import {podcastDownloadPolicyFromEnvironment} from '../server/podcast-download-policy.mjs';
 
 const allowed=new Set(['COCONUT_ASR_PYTHON','COCONUT_MODEL_DIRECTORY','COCONUT_ASR_BACKEND','COCONUT_ASR_MODEL','COCONUT_ALIGN_MODEL','COCONUT_VAD_MODEL','COCONUT_SPEAKER_SEGMENTATION_MODEL','COCONUT_SPEAKER_EMBEDDING_MODEL','COCONUT_READING_PYTHON','COCONUT_PUNCTUATION_MODEL']);
 export async function desktopTranscriptionSettings({userDataDirectory,env=process.env}={}){
