@@ -17,7 +17,7 @@ const CAPABILITIES = {
 };
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validPort = port => Number.isInteger(port) && port >= 1 && port <= 65535;
-export const USAGE = '用法：pnpm run doctor [--port 8080]（只检查 127.0.0.1 的指定端口；不扫描其他端口）';
+const USAGE = '用法：pnpm run doctor [--port 8080]（只检查 127.0.0.1 的指定端口；不扫描其他端口）';
 
 export function parseDoctorArgs(args) {
   if (args.length === 1 && args[0] === '--help') return {help:true};

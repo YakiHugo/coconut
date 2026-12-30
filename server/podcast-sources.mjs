@@ -35,7 +35,7 @@ function transcriptLanguage(node,episode) {
   return episode.language&&episode.language_status==='valid'?{language:episode.language,language_status:'valid',language_source:'inherited'}:languageMetadata(undefined,'unknown');
 }
 /** One policy for both discovery and import. Format preference never overrides language. */
-export function selectPublisherTranscript(episode) {
+function selectPublisherTranscript(episode) {
   const available=episode.transcripts.filter(track=>track.supported);
   if(!available.length)return {status:'unavailable'};
   if(!episode.language||episode.language_status!=='valid')return {status:'choice_required',reason:'episode_language_unknown'};

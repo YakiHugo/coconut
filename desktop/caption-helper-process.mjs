@@ -25,7 +25,7 @@ export class CaptionHelperError extends Error {
 const fail = (code,message) => new CaptionHelperError(code,message);
 const publicProviders=Object.freeze(['x','youtube','bilibili']);
 /** Older, verified artifacts advertise only the original X route. */
-export function captionHelperProviders(value) {
+function captionHelperProviders(value) {
   if(value===undefined)return ['x'];
   if(!Array.isArray(value)||!value.length||value.length>publicProviders.length||new Set(value).size!==value.length||value.some(provider=>!publicProviders.includes(provider)))throw fail('CAPTION_VERSION','字幕助手来源能力不匹配');
   return publicProviders.filter(provider=>value.includes(provider));
@@ -90,7 +90,7 @@ export async function inspectCaptionOutputFiles(directory,{listEntries=readdir,r
   }
 }
 
-export function playerRuntimeEnv(runtime) {
+function playerRuntimeEnv(runtime) {
   if (runtime == null) return {};
   if (typeof runtime !== 'string' || !path.isAbsolute(runtime) || path.basename(runtime) !== 'deno') throw fail('CAPTION_CONFIGURATION','播放器脚本运行时必须是 Deno 的绝对路径');
   return {COCONUT_DENO:runtime};

@@ -7,7 +7,6 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 const require=createRequire(import.meta.url);
 const ROOT=path.dirname(fileURLToPath(import.meta.url));
-export const TASK_PROTOCOL_VERSION=1;
 export const TASK_BODY_BYTES=8*1024*1024;
 const MAX_LEDGER_BYTES=32*1024*1024,MAX_TASKS=128,MAX_ARCHIVED_TASKS=2048,MAX_PENDING=8;
 // Covers worst-case JSON escapes for 8,000 answer characters, up to
