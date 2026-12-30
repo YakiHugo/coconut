@@ -29,6 +29,33 @@ def evidence(vector, duration=3):
     return {'embedding': vector, 'duration': duration}
 
 
+class AcousticChunkPlanTests(unittest.TestCase):
+    @staticmethod
+    def plan(spans, turns):
+        from audio_pipeline import _silence_chunk_plan
+        speech = [(round(start * SAMPLE_RATE), round(end * SAMPLE_RATE)) for start, end in spans]
+        voices = [dict(start=start, end=end, speaker_id=speaker) for start, end, speaker in turns]
+        chunks, hard, handoffs = _silence_chunk_plan(18 * SAMPLE_RATE, speech, 10, 0, voices)
+        return chunks[0].core_end_frame / SAMPLE_RATE, hard, handoffs
+
+    def test_unassigned_interval_crossing_speech_does_not_promote_a_pause(self):
+        spans = [(0, 7.8), (9.2, 10), (10.6, 18)]
+        for before, after in ((9.4, 11.1), (9.4, 10.55), (10.05, 11.1)):
+            with self.subTest(before=before, after=after):
+                turns = [(0, before, 'a'), (after, 18, 'b')]
+                self.assertEqual(self.plan(spans, turns), (8.5, set(), 0))
+
+    def test_handoff_at_same_vad_pause_allows_detector_edge_jitter(self):
+        spans = [(0, 7.8), (9.2, 10), (10.6, 18)]
+        turns = [(0, 9.968, 'a'), (10.632, 18, 'b')]
+        self.assertEqual(self.plan(spans, turns), (10.3, set(), 1))
+
+    def test_nearest_of_several_corroborated_handoffs_wins(self):
+        spans = [(0, 7.5), (10.5, 18)]
+        turns = [(0, 8.8, 'a'), (9.1, 9.75, 'b'), (9.9, 18, 'c')]
+        self.assertEqual(self.plan(spans, turns), (9.75, set(), 1))
+
+
 class AudioFileTests(unittest.TestCase):
     def test_reuse_is_per_job_and_never_trusts_name_or_size(self):
         from audio_pipeline import _file_digest
@@ -179,7 +206,7 @@ class PcmCacheTests(unittest.TestCase):
                 with patch('audio_vad.energy_windows', side_effect=RuntimeError('interrupted')):
                     with self.assertRaisesRegex(RuntimeError, 'interrupted'):
                         build_acoustic_evidence(doc, source, reading)
-                self.assertEqual(shared.stat().st_nlink, 2)
+                self.assertEqual(shared.stat().st_nlink, 1)
                 first = build_acoustic_evidence(doc, source, reading)
                 self.assertEqual(Path(first['normalized_audio']), shared)
                 self.assertEqual(shared.stat().st_nlink, 1)
@@ -189,11 +216,91 @@ class PcmCacheTests(unittest.TestCase):
                 options = dict(segmentation=str(model), embedding=str(model), work_dir=root / 'speakers')
                 with self.assertRaisesRegex(RuntimeError, 'interrupted'):
                     enhance_document(doc, source, **options)
-                self.assertEqual(shared.stat().st_nlink, 2)
+                self.assertEqual(shared.stat().st_nlink, 1)
                 enhance_document(doc, source, **options)
                 self.assertEqual(shared.stat().st_nlink, 1)
                 self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), source.stem)
                 decode.assert_called_once()
+
+    def test_linked_pcm_tolerates_concurrent_link_and_utime_but_detects_tampering(self):
+        from audio_pipeline import _file_digest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = self.owned_media(root)
+            cache, work = root / 'cache', root / 'work'
+            work.mkdir()
+            shared = cache / source.stem / 'audio.wav'
+            with patch.dict(os.environ, COCONUT_PCM_CACHE=str(cache)):
+                files = AudioFiles()
+                local = prepare_audio(source, work, audio_files=files)
+                expected = _file_digest(local)
+                peer = root / 'peer.wav'
+                calls = 0
+                def mutate_metadata_before_and_after(path, **kwargs):
+                    nonlocal calls
+                    calls += 1
+                    # Simulate concurrent os.link + os.utime mutating ctime/mtime before open and after read.
+                    if not peer.exists():
+                        os.link(shared, peer)
+                    st = shared.stat()
+                    os.utime(shared, ns=(st.st_atime_ns, st.st_mtime_ns + calls * 1000))
+                    value = _file_digest(path, **kwargs)
+                    os.utime(shared, ns=(st.st_atime_ns, st.st_mtime_ns + calls * 2000))
+                    return value
+                with patch('audio_pipeline._file_digest', side_effect=mutate_metadata_before_and_after):
+                    self.assertEqual(files.digest(local), expected)
+                peer.unlink(missing_ok=True)
+                # In-place byte tamper of same size must still be rejected.
+                raw = bytearray(shared.read_bytes())
+                raw[-1] ^= 0xff
+                shared.write_bytes(raw)
+                with self.assertRaisesRegex(ValueError, 'Audio changed'):
+                    files.digest(local)
+                # Replacement inode must also be rejected.
+                replacement = work / 'other.wav'
+                replacement.write_bytes(b'x' * len(raw))
+                replacement.replace(local)
+                with self.assertRaisesRegex(ValueError, 'Audio changed'):
+                    files.digest(local)
+                files.release_pcm()
+
+    def test_cache_eviction_removes_stale_vad_and_empty_entry_dir(self):
+        from audio_pipeline import _evict_cache_entry, _pcm_lock
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old_dir = root / ('a' * 64)
+            old_dir.mkdir(mode=0o700)
+            old_wav = old_dir / 'audio.wav'
+            old_wav.write_bytes(b'old-pcm')
+            (old_dir / 'vad-1234.json').write_text('{}')
+            (old_dir / 'vad-1234.lock').write_bytes(b'')
+            (old_dir / 'decode.lock').write_bytes(b'')
+            _evict_cache_entry(old_wav)
+            self.assertFalse(old_dir.exists())
+
+            # When decode.lock is actively held, eviction removes audio/vad without breaking the lock.
+            busy_dir = root / ('b' * 64)
+            busy_dir.mkdir(mode=0o700)
+            busy_wav = busy_dir / 'audio.wav'
+            busy_wav.write_bytes(b'busy-pcm')
+            (busy_dir / 'vad-5678.json').write_text('{}')
+            with _pcm_lock(busy_dir / 'decode.lock'):
+                _evict_cache_entry(busy_wav)
+                self.assertFalse(busy_wav.exists())
+                self.assertFalse((busy_dir / 'vad-5678.json').exists())
+                self.assertTrue((busy_dir / 'decode.lock').exists())
+
+    def test_run_audio_pipeline_releases_pcm_on_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = self.owned_media(root)
+            shared = root / 'cache' / source.stem / 'audio.wav'
+            backend = CallableBackend({'backend': 'fail'}, lambda _: (_ for _ in ()).throw(RuntimeError('boom')))
+            with patch.dict(os.environ, COCONUT_PCM_CACHE=str(root / 'cache')):
+                with self.assertRaisesRegex(RuntimeError, 'boom'):
+                    run_audio_pipeline(source, backend, work_dir=root / 'asr')
+                self.assertEqual(shared.stat().st_nlink, 1)
+                self.assertFalse((root / 'asr' / 'audio.wav').exists())
 
 
 class RegistryTests(unittest.TestCase):
@@ -245,6 +352,145 @@ class RegistryTests(unittest.TestCase):
         label_segments(segments, [{'start': 0, 'end': 10, 'speaker': 'a'},
                                   {'start': 0, 'end': 10, 'speaker': 'unknown'}], decisions)
         self.assertIsNone(segments[0]['speaker_id'], 'an unresolved competing voice must not disappear')
+
+
+class LocalClockTests(unittest.TestCase):
+    @staticmethod
+    def recover(raw, duration, core=None):
+        from audio_pipeline import AudioChunk, InvalidWindowClocks, validate_window_clocks
+
+        first, last = core or (0, duration)
+        chunk = AudioChunk(0, 0, duration * SAMPLE_RATE, first * SAMPLE_RATE, last * SAMPLE_RATE)
+
+        def observe():
+            try:
+                return validate_result(raw, duration)
+            except ValueError as error:
+                raise InvalidWindowClocks(str(error), raw, duration) from error
+
+        return validate_window_clocks(observe, chunk), chunk
+
+    def test_clock_jumping_forward_isolated_from_precise_prefix_and_suffix(self):
+        words = [dict(word=word, start=t, end=t+.4)
+                 for word, t in zip('甲乙丙丁戊', (1, 90, 3, 4, 5))]
+        raw = dict(segments=[dict(start=0, end=100, text='甲。乙，丙丁戊！', words=words)])
+        before = copy.deepcopy(raw)
+        value, _ = self.recover(raw, 100)
+        first, unknown, last = value['segments']
+        self.assertEqual([s['text'] for s in value['segments']], ['甲。', '乙，', '丙丁戊！'])
+        self.assertEqual([(w['start'], w['end']) for w in first['words'] + last['words']],
+                         [(1, 1.4), (3, 3.4), (4, 4.4), (5, 5.4)])
+        self.assertEqual([(w['text_start'], w['text_end']) for w in last['words']], [(0, 1), (1, 2), (2, 4)])
+        self.assertEqual(unknown, dict(start=1.4, end=3., text='乙，',
+                                      alignment_status='needs_review', timing_basis='audio_chunk'))
+        self.assertEqual(first['timing_basis'], 'word')
+        self.assertEqual(last['timing_basis'], 'word')
+        self.assertEqual(raw, before)
+
+    def test_first_middle_and_last_unusable_words_keep_text_without_inventing_clocks(self):
+        words = [dict(word=word, start=t, end=t+.5)
+                 for word, t in zip('甲乙丙丁戊', (-1, 1, 30, 4, math.nan))]
+        raw = dict(segments=[dict(start=0, end=10, text='甲乙丙丁戊', words=words)])
+        value, _ = self.recover(raw, 10)
+        self.assertEqual([(s['text'], s['start'], s['end']) for s in value['segments']],
+                         [('甲', 0, 1), ('乙', 1, 1.5), ('丙', 1.5, 4), ('丁', 4, 4.5), ('戊', 4.5, 10)])
+        self.assertEqual(['words' in s for s in value['segments']], [False, True, False, True, False])
+
+    def test_invalid_context_and_internal_gap_keep_only_core_words(self):
+        words = [dict(word=word, start=a, end=b) for word, a, b in
+                 [('前', -.1, .1), ('左', .5, 1), ('甲', 3, 4), ('乙', 99, 100),
+                  ('丙', 6, 7), ('右', 11, 11.5), ('后', 11.9, 12.2)]]
+        raw = dict(segments=[dict(start=0, end=1, text='上下文',
+                                  words=[dict(word='上下文', start=-.1, end=.4)]),
+                             dict(start=0, end=12, text='前左甲乙丙右后', words=words)])
+        value, chunk = self.recover(raw, 12, (2, 10))
+        self.assertEqual(value['discarded_invalid_context_words'], 2)
+        owned = owned_segments(value, chunk, 12 * SAMPLE_RATE)
+        self.assertEqual([(s['text'], s['start'], s['end']) for s in owned],
+                         [('甲', 3, 4), ('乙', 4, 6), ('丙', 6, 7)])
+
+    def test_clock_recovery_with_overlapping_asr_extents_keeps_source_order(self):
+        from transcription import sentence_segments
+
+        words = [dict(word=word, start=t, end=t+.5) for word, t in zip('甲乙丙', (1, 10, 7))]
+        raw = dict(segments=[dict(start=0, end=8, text='甲乙丙', words=words),
+                             dict(start=4, end=8, text='丁。', words=[dict(word='丁', start=5, end=6)])])
+        value, _ = self.recover(raw, 10)
+        cues = sentence_segments(value['segments'])
+        document = make_document({'segments': cues}, 'Overlap', '')
+        self.assertEqual([s['text'] for s in document['segments']], ['甲', '乙', '丙', '丁。'])
+        self.assertEqual(cues[2]['words'][0]['start'], 7.)
+        self.assertEqual(cues[3]['words'][0]['start'], 5.)
+
+    def test_local_sentence_reversals_leave_other_boundaries_in_place(self):
+        from transcription import sentence_segments
+
+        words = [dict(word=word+'。', start=t, end=t+.4)
+                 for word, t in zip('甲乙丙丁戊己', (0, 2, 1.97, 3, 6, 7))]
+        raw = dict(start=0, end=8, text='甲。乙。丙。丁。戊。己。', words=words)
+        next_cue = dict(start=4, end=8, text='庚。', words=[dict(word='庚。', start=3.97, end=5)])
+        result = sentence_segments([raw, next_cue])
+        self.assertEqual([c['text'] for c in result], ['甲。', '乙。丙。', '丁。戊。己。', '庚。'])
+        self.assertEqual([c['start'] for c in result], [0, 1.97, 3, 4])
+        self.assertEqual([w for c in result for w in c['words']], words + next_cue['words'])
+
+    def test_long_sentence_uses_latest_clause_or_pause_even_at_last_word(self):
+        from transcription import sentence_segments
+
+        for gap, expected in [(0, ['start here,', 'with the rest']),
+                              (.2, ['start here, with', 'the rest'])]:
+            words = [dict(word=word, start=a, end=b) for word, a, b in
+                     [('start ', 0, 10), ('here, ', 10, 20), ('with ', 20, 30),
+                      ('the ', 30 + gap, 40), ('rest', 40, 46)]]
+            cue = dict(start=0, end=46, text='start here, with the rest', words=words)
+            with self.subTest(gap=gap):
+                split = sentence_segments([cue])
+                self.assertEqual([s['text'] for s in split], expected)
+                for seg in split:
+                    self.assertEqual(''.join(w['word'] for w in seg['words']), seg['text'])
+
+    def test_long_sentence_waits_for_end_of_lexeme(self):
+        from transcription import sentence_segments
+
+        for gap in (0., 1.):
+            words = [dict(word=word, start=a, end=b) for word, a, b in
+                     [('first ', 0, 35), ('inter', 35, 45), ('national ', 45 + gap, 48), ('reply', 48, 50)]]
+            cue = dict(start=0, end=50, text='first international reply', words=words)
+            with self.subTest(gap=gap):
+                split = sentence_segments([cue])
+                self.assertEqual([s['text'] for s in split], ['first international', 'reply'])
+                for seg in split:
+                    self.assertEqual(''.join(w['word'] for w in seg['words']), seg['text'])
+
+    def test_validate_window_clocks_respects_preceding_segment_floor(self):
+        # Preceding segment at 3.0, invalid segment at 3.0 with next at 3.0 must stay >= 3.0.
+        raw = dict(segments=[
+            dict(start=3., end=4., text='甲', words=[dict(word='甲', start=3., end=4.)]),
+            dict(start=3., end=8., text='乙丙', words=[dict(word='乙', start=3., end=4.), dict(word='丙', start=99., end=100.)]),
+            dict(start=3., end=9., text='丁', words=[dict(word='丁', start=4., end=5.)]),
+        ])
+        value, _ = self.recover(raw, 10)
+        starts = [s['start'] for s in value['segments']]
+        self.assertEqual(starts, sorted(starts))
+        self.assertGreaterEqual(starts[1], 3.)
+
+        # Out-of-order segment start below preceding segment must raise ValueError.
+        disordered = dict(segments=[
+            dict(start=4., end=5., text='甲', words=[dict(word='甲', start=4., end=5.)]),
+            dict(start=2., end=6., text='乙丙', words=[dict(word='乙', start=2., end=3.), dict(word='丙', start=99., end=100.)]),
+        ])
+        with self.assertRaisesRegex(ValueError, 'ordered'):
+            self.recover(disordered, 10)
+
+    def test_owned_segments_trims_outer_whitespace_when_all_words_owned(self):
+        chunk = plan_chunks(10 * SAMPLE_RATE, 10, 0)[0]
+        raw = validate_result({'segments': [{'start': 1., 'end': 3., 'text': ' Hello world ',
+            'words': [{'start': 1., 'end': 2., 'word': 'Hello'}, {'start': 2., 'end': 3., 'word': 'world'}]}]}, 10)
+        owned = owned_segments(raw, chunk, 10 * SAMPLE_RATE)
+        self.assertEqual(len(owned), 1)
+        self.assertEqual(owned[0]['text'], 'Hello world')
+        self.assertEqual(''.join(w['word'] for w in owned[0]['words']), 'Hello world')
+        self.assertEqual([(w['text_start'], w['text_end']) for w in owned[0]['words']], [(0, 6), (6, 11)])
 
 
 class PipelineTests(unittest.TestCase):

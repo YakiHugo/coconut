@@ -107,6 +107,38 @@ class ReadabilityTests(unittest.TestCase):
         self.assertEqual((count, fragmented), (1, False))
         self.assertEqual([c['speaker'] for c in cues], ['说话人 1', None, '主持人'])
 
+    def test_punctuate_drops_stale_words_and_updates_status_when_projection_fails(self):
+        cues = [cue('你好 世界')]
+        cues[0].update(
+            words=[{'word': '不匹配', 'start': 0, 'end': 1, 'text_start': 0, 'text_end': 3}],
+            alignment_status='complete',
+            timing_basis='word',
+        )
+        engine = Mock()
+        engine.add_punctuation.return_value = '你好，世界。'
+        self.assertEqual(punctuate(cues, engine), (1, 0))
+        self.assertEqual(cues[0]['text'], '你好，世界。')
+        self.assertNotIn('words', cues[0])
+        self.assertEqual(cues[0]['alignment_status'], 'unaligned')
+        self.assertEqual(cues[0]['timing_basis'], 'segment')
+
+    def test_enhance_document_validates_provenance_media_duration(self):
+        import sys, tempfile, wave
+        from pathlib import Path
+        from transcript_readability import enhance_document
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = root / 'audio.wav'
+            with wave.open(str(audio), 'wb') as stream:
+                stream.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+                stream.writeframes(b'\0' * 16000 * 2 * 2)
+            model = root / 'model.onnx'
+            model.write_bytes(b'fixture')
+            doc = {'segments': [cue('测试')], 'provenance': {'media_duration': 120.0}}
+            with patch.dict(sys.modules, {'sherpa_onnx': object()}), \
+                    self.assertRaisesRegex(ValueError, 'Audio duration does not match'):
+                enhance_document(doc, audio, segmentation=str(model), embedding=str(model))
+
 
 if __name__ == '__main__':
     unittest.main()

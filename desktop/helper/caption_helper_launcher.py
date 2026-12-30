@@ -135,8 +135,10 @@ def main():
         return acquire_video(request['url'], language, output=Path('public-media.bin'),
             network=network, bilibili_cookies=request.get('bilibiliCookies'), purpose=request.get('purpose'),
             audio_only=request.get('audioOnly') is True, on_progress=progress)
-    if request.pop('authorOnly', False) is True:
-        author_only = True
+    if 'authorOnly' in request:
+        if type(request['authorOnly']) is not bool:
+            return {'status': 'unavailable'}
+        author_only = request.pop('authorOnly')
     else:
         author_only = False
     extraction_keys = {'operation', 'url', 'language'}

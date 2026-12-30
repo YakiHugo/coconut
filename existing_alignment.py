@@ -5,8 +5,12 @@ import contextlib
 import importlib.util
 import json
 import math
+import re
 import sys
 from pathlib import Path
+
+ALIGNMENT_METHOD = 'qwen-existing-v3'
+CJK_TEXT = re.compile(r'[\u3001\u3002\u3400-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U000323af]')
 
 
 def probe_alignment(profile):
@@ -22,8 +26,16 @@ def probe_alignment(profile):
 
 def language_name(value):
     from transcription import LANGUAGES
-    code = str(value or '').lower().replace('_', '-').split('-')[0]
+    code = str(value or '').strip().lower().replace('_', '-').split('-')[0]
     return next((name for name, short in LANGUAGES.items() if short == code), code)
+
+
+def aligner_language(language, text):
+    """Select the forced aligner's tokenizer for this cue."""
+    name = language_name(language)
+    if name == 'cantonese' or (not name and CJK_TEXT.search(text)):
+        return 'chinese'
+    return name
 
 
 def _observations(cue, words):
@@ -115,7 +127,7 @@ def align_document(document, duration, align, *, retry=None):
         start, end = cue.get('start'), cue.get('end')
         if not all(type(v) in (int, float) and math.isfinite(v) for v in (start, end)):
             row['reason'] = 'missing_timing'
-        elif start < 0 or end <= start or end > duration + .02:
+        elif start < 0 or start >= duration or end <= start or end > duration + .02:
             row['reason'] = 'outside_audio'
         elif end - start > 60:
             row['reason'] = 'window_too_long'
@@ -142,7 +154,7 @@ def align_document(document, duration, align, *, retry=None):
     count = sum(row['status'] == 'aligned' for row in rows)
     report = dict(schema_version=1, source_text_quality='unverified', status='candidate' if count == len(rows) else 'needs_review',
                   aligned_cues=count, total_cues=len(rows), coverage=count / len(rows), cues=rows)
-    result['provenance'] = {**result.get('provenance', {}), 'alignment_method': 'qwen-existing-v2', 'source_text_quality': 'unverified'}
+    result['provenance'] = {**result.get('provenance', {}), 'alignment_method': ALIGNMENT_METHOD, 'source_text_quality': 'unverified'}
     return dict(document=result, alignment_report=report, source_snapshot=copy.deepcopy(document))
 
 
@@ -151,19 +163,22 @@ def audio_aligner(audio, frames, cache, model_path, language, model=None, *, che
     from transcription import checkpoint, emit
     def align(cue, padding=0):
         check()
-        key = _digest([cue['start'], cue['end'], cue['text'], language, padding])
+        tokenizer_language = aligner_language(language, cue['text'])
+        key = _digest([cue['start'], cue['end'], cue['text'], tokenizer_language, padding])
         def generate():
             nonlocal model
+            begin = min(frames, max(0, round((cue['start'] - padding) * SAMPLE_RATE)))
+            finish = min(frames, max(begin, round((cue['end'] + padding) * SAMPLE_RATE)))
+            if finish <= begin:
+                return []
             from mlx_audio.stt import load
             if model is None:
                 with contextlib.redirect_stdout(sys.stderr):
                     model = load(model_path)
-            begin = max(0, round((cue['start'] - padding) * SAMPLE_RATE))
-            finish = min(frames, round((cue['end'] + padding) * SAMPLE_RATE))
             waveform = aligner_audio(audio, begin, finish)
             emit(phase='align')
             with contextlib.redirect_stdout(sys.stderr):
-                response = model.generate(audio=waveform, text=cue['text'], language=language_name(language))
+                response = model.generate(audio=waveform, text=cue['text'], language=tokenizer_language)
             return [dict(word=item.text, start=float(item.start_time)+begin/SAMPLE_RATE, end=float(item.end_time)+begin/SAMPLE_RATE)
                     for item in getattr(response, 'items', response)]
         return checkpoint(cache / (key + '.json'), generate)
@@ -173,7 +188,7 @@ def audio_aligner(audio, frames, cache, model_path, language, model=None, *, che
 def repair_transcribed_clocks(document, source, directory, model_path, model=None, *,
                               check=lambda: None, audio_files=None):
     """Keep ASR text. Retry bad word clocks once against the finalized sentence."""
-    from audio_pipeline import SAMPLE_RATE, _wav_frames, normalize_word_clocks, prepare_audio
+    from audio_pipeline import AudioFiles, SAMPLE_RATE, _wav_frames, normalize_word_clocks, prepare_audio
     for cue in document['segments']:
         check()
         normalize_word_clocks(cue)
@@ -184,24 +199,31 @@ def repair_transcribed_clocks(document, source, directory, model_path, model=Non
         return
     cache = directory / 'sentence-clocks-v1'
     cache.mkdir(parents=True, exist_ok=True)
-    audio = prepare_audio(source, directory, audio_files=audio_files)
-    frames = _wav_frames(audio)
-    measure = audio_aligner(audio, frames, cache, model_path, document.get('language'), model, check=check)
-    check = align_document(dict(segments=pending), frames / SAMPLE_RATE, lambda cue: cue['words'],
-                           retry=lambda cue: measure(cue, .20))
-    for cue, recovered, row in zip(pending, check['document']['segments'], check['alignment_report']['cues']):
-        if row['status'] == 'aligned':
-            cue.update(words=recovered['words'], alignment_status='complete', timing_basis='word')
-        else:
-            partial = _partial_word_clocks(cue)
-            if partial:
-                cue.update(words=partial, alignment_status='needs_review', timing_basis='word_partial')
+    owned_files = audio_files is None
+    audio_files = audio_files or AudioFiles()
+    try:
+        audio = prepare_audio(source, directory, audio_files=audio_files)
+        frames = _wav_frames(audio)
+        measure = audio_aligner(audio, frames, cache, model_path, document.get('language'), model, check=check)
+        result = align_document(dict(segments=pending), frames / SAMPLE_RATE, lambda cue: cue['words'],
+                                retry=lambda cue: measure(cue, .20))
+        for cue, recovered, row in zip(pending, result['document']['segments'], result['alignment_report']['cues']):
+            check()
+            if row['status'] == 'aligned':
+                cue.update(words=recovered['words'], alignment_status='complete', timing_basis='word')
             else:
-                cue.pop('words', None)
-                cue.update(alignment_status='needs_review', timing_basis='segment')
+                partial = _partial_word_clocks(cue)
+                if partial:
+                    cue.update(words=partial, alignment_status='needs_review', timing_basis='word_partial')
+                else:
+                    cue.pop('words', None)
+                    cue.update(alignment_status='needs_review', timing_basis='segment')
+    finally:
+        if owned_files:
+            audio_files.release_pcm()
 
 
-def run_alignment(request):
+def run_alignment(request, *, check=lambda: None):
     from audio_pipeline import AudioFiles, _digest, _directory, _wav_frames, prepare_audio, SAMPLE_RATE
     from transcription import fingerprint, emit
     from transcript import save_document
@@ -218,18 +240,21 @@ def run_alignment(request):
         raise ValueError('Source media changed')
     document = request['document']
     identity = dict(audio=request['sha256'], document=document, model=fingerprint(profile['align_model']),
-                    runtime=version('mlx-audio'), adapter='qwen-existing-v2')
+                    runtime=version('mlx-audio'), adapter=ALIGNMENT_METHOD)
     cache = work / ('alignment-' + _digest(identity))
     with _directory(cache):
-        emit(phase='prepare')
-        audio = prepare_audio(source, cache, audio_files=audio_files)
-        frames = _wav_frames(audio)
-        duration = frames / SAMPLE_RATE
-        align = audio_aligner(audio, frames, cache, profile['align_model'], document.get('language'))
-        result = align_document(document, duration, align, retry=lambda cue: align(cue, .20))
-        result['source_sha256'] = request['sha256']
-        result['alignment_identity'] = _digest(identity)
-        emit(phase='save')
-        save_document(result, work / 'result.json')
-        audio_files.release_pcm()
-        emit(phase='done')
+        try:
+            check()
+            emit(phase='prepare')
+            audio = prepare_audio(source, cache, audio_files=audio_files)
+            frames = _wav_frames(audio)
+            duration = frames / SAMPLE_RATE
+            align = audio_aligner(audio, frames, cache, profile['align_model'], document.get('language'), check=check)
+            result = align_document(document, duration, align, retry=lambda cue: align(cue, .20))
+            result['source_sha256'] = request['sha256']
+            result['alignment_identity'] = _digest(identity)
+            emit(phase='save')
+            save_document(result, work / 'result.json')
+            emit(phase='done')
+        finally:
+            audio_files.release_pcm()

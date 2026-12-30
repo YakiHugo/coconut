@@ -53,15 +53,17 @@ def _quote_masks(cues):
  for cue in cues:
   t=cue['text'];ranges.append((pos,pos+len(t),cue));parts.append(t+'\n');pos+=len(t)+1
  text=''.join(parts);covered=set()
- for start,end,cue in ranges:
+ for idx,(start,end,cue) in enumerate(ranges):
   for local,ch in enumerate(cue['text']):
    absolute=start+local
    if absolute in covered or ch not in OPEN_TO_CLOSE:continue
-   close=OPEN_TO_CLOSE[ch];stop=text.find(close,absolute+1)
-   next_open=text.find(ch,absolute+1) if ch!=close else -1
-   balanced=stop>=0 and stop-absolute<=500 and (next_open<0 or next_open>stop)
+   close=OPEN_TO_CLOSE[ch];stop=text.find(close,absolute+1,absolute+501)
+   next_open=text.find(ch,absolute+1,stop) if stop>=0 and ch!=close else -1
+   balanced=stop>=0 and next_open<0
    finish=stop+1 if balanced else end
-   for x,y,target in ranges:
+   for j in range(idx,len(ranges)):
+    x,y,target=ranges[j]
+    if x>=finish:break
     lo=max(absolute,x);hi=min(finish,y)
     if lo<hi:masks[target['id']].update(range(lo-x,hi-x));covered.update(range(lo,hi))
  return masks
@@ -134,22 +136,24 @@ def build_acoustic_evidence(document,audio_path,work_dir):
  started=time.monotonic();directory=Path(work_dir).resolve();directory.mkdir(parents=True,exist_ok=True)
  files=AudioFiles();audio_path=Path(audio_path).resolve();audio_hash=files.digest(audio_path)
  with _directory(directory/('audio-'+audio_hash[:16])) as normalize_dir:
-  wav=Path(prepare_audio(audio_path,normalize_dir,audio_files=files))
-  vad=speech_evidence(wav,audio_path,normalize_dir,audio_files=files)
-  identity={'schema_version':1,'source_fingerprint':source_fingerprint(document),'audio_sha256':audio_hash,
-            'vad_evidence':vad['identity'],'evidence_version':'vad-energy-gaps-v2'}
-  cache=directory/'acoustic-evidence.json'
-  saved=json.loads(cache.read_text()) if cache.exists() else {}
-  changed=saved.get('identity')!=identity
-  if changed:
-   saved=_measure_acoustic_evidence(document,wav,vad,identity,started)
-  retained=str(files.retained_path(wav))
-  if changed or saved.get('normalized_audio')!=retained:
-   saved['normalized_audio']=retained
-   from transcript import save_document
-   save_document(saved,cache)
-  files.release_pcm()
-  return saved
+  try:
+   wav=Path(prepare_audio(audio_path,normalize_dir,audio_files=files))
+   vad=speech_evidence(wav,audio_path,normalize_dir,audio_files=files)
+   identity={'schema_version':1,'source_fingerprint':source_fingerprint(document),'audio_sha256':audio_hash,
+             'vad_evidence':vad['identity'],'evidence_version':'vad-energy-gaps-v2'}
+   cache=directory/'acoustic-evidence.json'
+   saved=json.loads(cache.read_text()) if cache.exists() else {}
+   changed=saved.get('identity')!=identity
+   if changed:
+    saved=_measure_acoustic_evidence(document,wav,vad,identity,started)
+   retained=str(files.retained_path(wav))
+   if changed or saved.get('normalized_audio')!=retained:
+    saved['normalized_audio']=retained
+    from transcript import save_document
+    save_document(saved,cache)
+   return saved
+  finally:
+   files.release_pcm()
 
 def _measure_acoustic_evidence(document,wav,vad,identity,started):
  import numpy as np
@@ -187,10 +191,12 @@ def _measure_acoustic_evidence(document,wav,vad,identity,started):
 
 def plan_boundaries(document,*,acoustic_evidence=None,punctuation_candidates=None,reading_cleanup=None):
  """Return additive reading marks, punctuation masks, paragraph hints and issues."""
- cues=document['segments'];by={c['id']:c for c in cues};fingerprint=source_fingerprint(document)
+ cues=document['segments'];by={c['id']:c for c in cues};cue_order={c['id']:i for i,c in enumerate(cues)};fingerprint=source_fingerprint(document)
  acoustic_evidence=acoustic_evidence or {}
  if acoustic_evidence and acoustic_evidence.get('identity',{}).get('source_fingerprint')!=fingerprint:raise ValueError('Acoustic evidence source mismatch')
  ag={(z['cue_id'],z['offset_cp']):z for z in acoustic_evidence.get('gaps',[])}
+ ag_by_cue={}
+ for (cid,offset),z in ag.items():ag_by_cue.setdefault(cid,[]).append((offset,z))
  cg={(z['left_cue_id'],z['right_cue_id']):z for z in acoustic_evidence.get('cue_gaps',[])}
  cleanup=reading_cleanup or document.get('reading_cleanup') or {};hidden={c['id']:set() for c in cues}
  for e in cleanup.get('decisions',[]):
@@ -219,18 +225,21 @@ def plan_boundaries(document,*,acoustic_evidence=None,punctuation_candidates=Non
   for p,ch in enumerate(text):
    if ch in TERMINAL:last_terminal=p+1;continue
    if ch not in COMMAS or p in hidden[cue['id']]:continue
-   left=visible(cue,last_terminal,p).strip(PUNCT+' ');right=visible(cue,p+1).lstrip(PUNCT+' ')
+   left=visible(cue,last_terminal,p).strip(PUNCT+' ');right=visible(cue,p+1).lstrip(PUNCT+CLOSERS+' ')
    if len(_lexical(left))<28 or not right or FUNCTION_END.search(left):continue
    if p in quote[cue['id']] or p-1 in quote[cue['id']]:continue
    if not NEW_CLAUSE.match(right) or _dependent_pair(left,right) or _unresolved_dependency(left):continue
-   ev=ag.get((cue['id'],p+1),{})
+   q=p+1
+   while q<len(text) and (text[q].isspace() or text[q] in CLOSERS):q+=1
+   ev=ag.get((cue['id'],q)) or (ag.get((cue['id'],p+1)) if q!=p+1 else None) or {}
    if ev.get('confirmed_pause'):
     accept(cue,p,'？' if re.search(r'(?:对吧|是吧|对不对|是不是)$',left) else '。','complete_clause_new_proposition_with_verified_pause',ev,replace=True);last_terminal=p+1;accepted_here.append(p)
    elif len(_lexical(left))>=75:
     issue(cue,max(last_terminal,p-85),min(len(text),p+85),'long_clause_new_proposition_without_verified_pause',1,[{'cue_id':cue['id'],'at':utf16_offset(text,p),'mark':'。'}])
   # No-punctuation candidate: a strong new-clause phrase at an aligned word gap.
-  for (cid,p),ev in ag.items():
-   if cid!=cue['id'] or not ev.get('confirmed_pause') or p<=0 or p>=len(text):continue
+  cid=cue['id']
+  for p,ev in ag_by_cue.get(cid,()):
+   if not ev.get('confirmed_pause') or p<=0 or p>=len(text):continue
    if text[p-1] in PUNCT or text[p] in PUNCT or p in hidden[cid] or p-1 in hidden[cid]:continue
    a=max((i+1 for i,ch in enumerate(text[:p]) if ch in TERMINAL),default=0)
    left=visible(cue,a,p).strip(PUNCT+' ');right=visible(cue,p).lstrip(PUNCT+' ')
@@ -267,7 +276,7 @@ def plan_boundaries(document,*,acoustic_evidence=None,punctuation_candidates=Non
   if z.get('mark') not in ['。','，'] or p in quote[cid]:continue
   if p<len(cue['text']) and cue['text'][p] in '？?！!':continue
   if not any(m['cue_id']==cid and m['at']==z['at'] for m in marks):issue(cue,max(0,p-80),min(len(cue['text']),p+80),'specialized_punctuation_candidate_requires_local_review',3,[{'cue_id':cid,'at':z['at'],'mark':z['mark']}])
- issues.sort(key=lambda z:(z['priority'],cues.index(by[z['cue_id']]),z['from']))
+ issues.sort(key=lambda z:(z['priority'],cue_order[z['cue_id']],z['from']))
  return {'version':1,'policyVersion':POLICY_VERSION,'source_fingerprint':fingerprint,'marks':marks,'decisions':masks,'breaks':breaks,'cue_boundaries':edges,'issues':issues,'research_marks':research,'acoustic_summary':{k:acoustic_evidence.get(k) for k in ('identity','duration_seconds','vad_speech_regions','unbound_word_cue_ids','seconds')} if acoustic_evidence else None,'llm_calls':0}
 
 def main():

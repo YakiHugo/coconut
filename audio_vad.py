@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import os
+import re
+import stat
 import wave
 from pathlib import Path
 
@@ -82,10 +84,20 @@ def speech_evidence(audio, source, directory, *, model=None, check=lambda: None,
                 'model_sha256': _file_digest(model)}
     directory = Path(directory)
     configured = os.environ.get('COCONUT_PCM_CACHE')
-    if configured and Path(configured).is_absolute() and Path(source).suffix == '.media':
-        shared = Path(configured) / Path(source).stem
-        if shared.is_dir():
-            directory = shared
+    stem = Path(source).stem
+    if (configured and os.name == 'posix' and Path(configured).is_absolute()
+            and Path(source).suffix == '.media' and re.fullmatch(r'[0-9a-f]{64}', stem)):
+        root = Path(configured)
+        shared = root / stem
+        try:
+            root_info = root.lstat()
+            shared_info = shared.lstat()
+        except OSError:
+            pass
+        else:
+            if (stat.S_ISDIR(root_info.st_mode) and root_info.st_uid == os.getuid() and not (root_info.st_mode & 0o077)
+                    and stat.S_ISDIR(shared_info.st_mode) and shared_info.st_uid == os.getuid() and not (shared_info.st_mode & 0o077)):
+                directory = shared
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / ('vad-' + identity['model_sha256'] + '.json')
     with _pcm_lock(target.with_suffix('.lock')):
@@ -109,9 +121,11 @@ def energy_windows(audio):
     edge = 0
     with wave.open(str(audio), 'rb') as stream:
         while data := stream.readframes(160 * 512):
-            count = len(data) // 320
+            count = min(len(data) // 320, len(result) - edge)
+            if count <= 0:
+                break
             values = np.frombuffer(data, dtype='<i2', count=count * 160).astype(np.float32)
             values /= 32768
             result[edge:edge+count] = 10 * np.log10(np.mean(values.reshape(-1, 160) ** 2, axis=1) + 1e-12)
             edge += count
-    return result
+    return result[:edge]

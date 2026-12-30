@@ -160,6 +160,16 @@ class PackagedLauncherTests(unittest.TestCase):
                 self.assertNotEqual(result.get('status'), 'ok')
                 connect.assert_not_called()
 
+    def test_non_boolean_author_only_is_rejected(self):
+        for bad in ('yes', 1, 0, None, []):
+            with self.subTest(authorOnly=bad), \
+                    patch.object(video_guard, 'acquire_video') as video, \
+                    patch.object(x_guard, 'extract_public_captions') as twitter:
+                result = self.invoke({'operation': 'extract', 'url': YOUTUBE, 'language': 'en', 'authorOnly': bad})
+                self.assertEqual(result, {'status': 'unavailable'})
+                video.assert_not_called()
+                twitter.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

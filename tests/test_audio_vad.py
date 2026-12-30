@@ -37,3 +37,35 @@ class SilenceWindowsTest(unittest.TestCase):
             self.assertEqual(first, second)
             self.assertEqual(first['speech_frames'], [[512, 2048]])
             self.assertEqual(len(energy_windows(audio)), 28)
+
+    def test_energy_windows_slices_truncated_wav_without_uninitialized_tail(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as temporary:
+            audio = Path(temporary) / 'truncated.wav'
+            with wave.open(str(audio), 'wb') as stream:
+                stream.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))
+                stream.writeframes(b'\x10\x00' * SAMPLE_RATE)
+            # Truncate body to 10 windows (1600 samples = 3200 bytes) while header still declares 16000 frames.
+            raw = audio.read_bytes()
+            audio.write_bytes(raw[:44 + 1600 * 2])
+            windows = energy_windows(audio)
+            self.assertEqual(len(windows), 10)
+            self.assertTrue(np.all(np.isfinite(windows)))
+
+    def test_speech_evidence_rejects_non_hex_source_stem_and_symlink_cache(self):
+        import os
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            audio, model = root / 'pcm.wav', root / 'model.onnx'
+            model.write_bytes(b'authored')
+            with wave.open(str(audio), 'wb') as stream:
+                stream.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))
+                stream.writeframes(bytes(512 * 4 * 2))
+            cache, local = root / 'cache', root / 'local'
+            cache.mkdir(mode=0o700)
+            (cache / 'not-hex').mkdir(mode=0o700)
+            with patch.dict(os.environ, COCONUT_PCM_CACHE=str(cache)), \
+                    patch('audio_vad._probabilities', return_value=iter(())):
+                speech_evidence(audio, root / 'not-hex.media', local, model=model)
+            self.assertTrue(list(local.glob('vad-*.json')))
+            self.assertFalse(list((cache / 'not-hex').glob('vad-*.json')))
