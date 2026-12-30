@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {webcrypto} from 'node:crypto';
-import {transactionDouble} from './helpers/indexeddb-transaction-double.mjs';
-const require=createRequire(import.meta.url),C=require('../reader/core.js'),P=require('../reader/passages.js');
-const provider=require('./helpers/historical-browser-provider.cjs'),legacy=require('../reader/library-store.js'),storageModule=require('../reader/indexeddb-document-adapter.js');
+const require=createRequire(import.meta.url),C=require('../reader/core.js'),P=require('../reader/passages.js'),legacy=require('../reader/library-store.js');
 const clone=value=>JSON.parse(JSON.stringify(value));
+const mergeBackup=(current,backup)=>C.planLibraryBackup(current,backup).library;
+const matches=(doc,query,kind='all',scope='title')=>C.createLibrarySearch({getDocuments:()=>[doc]}).request(query,kind,scope).docs.includes(doc);
+const setExcerptNote=(doc,id,text)=>Object.assign(Object.create(null),doc.exact_excerpt_notes,{[id]:text});
 const stamp='2026-10-11T01:00:00.000Z';
 function document(){return {...C.validate({title:'Captured title',language:'en',source_url:'https://youtu.be/captured',segments:[
  {id:'one',start:1,end:8,text:'Repeated repeated 🌴',speaker:'A'},
@@ -43,7 +43,7 @@ test('capture rejects truncated graphemes and CRLF; restores do not depend on th
 test('historical corrections, source metadata and missing cues never substitute current text',()=>{
  const doc=document();doc.segments[0].original_text='Initial bad recognition';const record=save(doc);doc.exact_excerpts=[record];
  assert.equal(C.exactExcerptFreshness(record,doc),'current');doc.segments[0].text='Latest correction';
- assert.equal(C.exactExcerptFreshness(record,doc),'stale');assert.equal(C.exactExcerptText(record),'repeated 🌴 words');
+ assert.equal(C.exactExcerptFreshness(record,doc),'stale');assert.equal(record.text,'repeated 🌴 words');
  let markdown=C.notebookMarkdown(doc);assert.match(markdown,/来源上下文已变化/);assert.doesNotMatch(markdown,/Initial bad recognition/);assert.match(markdown,/摘录时已修正/);assert.equal(record.snapshot.cues[0].original_text,'Initial bad recognition');assert.match(markdown,/repeated 🌴 words/);assert.doesNotMatch(markdown,/Latest correction/);
  doc.title='New title';doc.source_url='https://youtu.be/current';markdown=C.notebookMarkdown(doc);assert.match(markdown,/摘录时篇目：Captured title/);assert.match(markdown,/youtu\\\.be\/captured/);
  doc.segments.splice(0,1);assert.equal(C.exactExcerptFreshness(record,doc),'missing');
@@ -67,17 +67,17 @@ test('all authored malformed or unsupported exact records fail atomically rather
  d=>d.exact_excerpts[0].snapshot.cues[1].id='one',d=>d.exact_excerpts[0].snapshot.cues[0].end=-1,
  d=>d.exact_excerpts[0].snapshot.cues[0].original_text=42,d=>d.exact_excerpts[0].snapshot.source.provenance={unknown:'lost'},
  d=>d.exact_excerpts[0].snapshot.future_evidence='must not disappear',d=>d.exact_excerpts[0].unexpected=true];
- for(const mutate of bad){const value=clone(original);mutate(value);const before=JSON.stringify(value);assert.throws(()=>C.validate(value));assert.equal(JSON.stringify(value),before);assert.throws(()=>C.mergeLibraryBackup({documents:[document()],active:'doc'},{format:'coconut-library',version:1,documents:[original,{...value,key:'invalid'}]}));}
+ for(const mutate of bad){const value=clone(original);mutate(value);const before=JSON.stringify(value);assert.throws(()=>C.validate(value));assert.equal(JSON.stringify(value),before);assert.throws(()=>mergeBackup({documents:[document()],active:'doc'},{format:'coconut-library',version:1,documents:[original,{...value,key:'invalid'}]}));}
  const audio={project_kind:'audio_only',title:'Audio',segments:[],podcast_source:{feed_url:'https://example.org/feed',episode_id:'episode',media_url:'https://example.org/audio.mp3',media_kind:'audio'},exact_excerpts:[]};assert.throws(()=>C.validate(audio));
 });
 
 test('JSON and additive backup restore keep exact evidence in dedup fingerprints',()=>{
  const original=withExcerpt(),roundtrip=C.validate(JSON.parse(JSON.stringify(original)));assert.deepEqual(roundtrip.exact_excerpts,original.exact_excerpts);
  const legacyDoc=document(),incoming={format:'coconut-library',version:1,documents:[original],active:original.key};
- const result=C.mergeLibraryBackup({documents:[legacyDoc],active:legacyDoc.key},incoming);assert.equal(result.documents.length,2);assert.equal(result.documents[1].key,'doc-restored-1');
+ const result=mergeBackup({documents:[legacyDoc],active:legacyDoc.key},incoming);assert.equal(result.documents.length,2);assert.equal(result.documents[1].key,'doc-restored-1');
  assert.deepEqual(result.documents[1].exact_excerpts,original.exact_excerpts);
- assert.equal(C.mergeLibraryBackup(result,incoming).documents.length,2);
- const changed=clone(original);changed.exact_excerpts[0].id='second-identity';assert.equal(C.mergeLibraryBackup(result,{...incoming,documents:[changed]}).documents.length,3);
+ assert.equal(mergeBackup(result,incoming).documents.length,2);
+ const changed=clone(original);changed.exact_excerpts[0].id='second-identity';assert.equal(mergeBackup(result,{...incoming,documents:[changed]}).documents.length,3);
  assert.equal(C.exactExcerptDuplicate(original,{...save(original),id:'fresh-id',created_at:'2026-10-12T01:00:00.000Z'}),original.exact_excerpts[0]);
  const repeated=document();repeated.segments=[{id:'r',text:'same same',start:0,end:1}];repeated.exact_excerpts=[save(repeated,0,4)];assert.equal(C.exactExcerptDuplicate(repeated,save(repeated,5,9)),null);
 });
@@ -88,12 +88,12 @@ test('attaching transcript preserves capture-time source while current project a
 });
 
 test('exact-only documents participate in notebook search, stable ownership and annotated shelf',()=>{
- const doc=withExcerpt();assert.equal(C.libraryMatches(doc,'','annotated'),true);
+ const doc=withExcerpt();assert.equal(matches(doc,'','annotated'),true);
  const captures=C.libraryCaptures([doc],'repeated','excerpt');assert.equal(captures.length,1);assert.equal(captures[0].type,'exact-excerpt');assert.equal(captures[0].time,1);assert.equal(C.libraryCaptureCurrent(captures[0],[doc]),true);
  doc.segments[0].text='New text';C.invalidateSearch(doc);assert.equal(C.libraryCaptureCurrent(captures[0],[doc]),true);assert.equal(C.libraryCaptures([doc],'repeated').length,1);
  assert.equal(C.libraryCaptures([doc],'https://youtu.be/captured').length,1);
  assert.match(C.libraryNotebookMarkdown([doc],['doc']),/repeated 🌴 words/);assert.doesNotMatch(C.libraryNotebookMarkdown([doc],[]),/repeated 🌴 words/);
- doc.exact_excerpts=[];assert.equal(C.libraryCaptureCurrent(captures[0],[doc]),false);assert.equal(C.libraryMatches(doc,'','annotated'),false);
+ doc.exact_excerpts=[];assert.equal(C.libraryCaptureCurrent(captures[0],[doc]),false);assert.equal(matches(doc,'','annotated'),false);
 });
 
 test('cooperative notebook yields for large excerpt collections and invalidates replaced collections',()=>{
@@ -106,31 +106,9 @@ test('cooperative notebook yields for large excerpt collections and invalidates 
  for(const item of shelfDocs)item.exact_excerpts=[];const empty=shelf.request('','annotated','title');while(shelfTasks.length)shelfTasks.shift()();assert.equal(empty.docs.length,0);shelf.cancel();
 });
 
-async function persistenceFixture(doc=withExcerpt()){
- const values=new Map([[legacy.KEY,JSON.stringify({documents:[doc],active:doc.key})]]),storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)},engine=transactionDouble();
- const options={indexedDB:engine.indexedDB,getStorage:()=>storage,validate:C.validate,legacyModule:legacy,documentModule:storageModule};
- const result=await provider.initialize(options);return {result,storage,engine,options};
-}
-
-test('IDB migration and CAS save/reload preserve exact snapshots without changing legacy recovery bytes',async()=>{
- globalThis.crypto??=webcrypto;
- const f=await persistenceFixture();assert.equal(f.result.ok,true);assert.equal(f.result.loaded.documents[0].exact_excerpts.length,1);
- const raw=f.storage.getItem(legacy.KEY),documents=f.result.loaded.documents,store=legacy.create({adapter:f.result.adapter,getDocuments:()=>documents});
- const record=documents[0].exact_excerpts[0];documents[0].segments[0].text='New correction';store.queueDocument('doc',documents[0]);assert.equal((await store.flush()).ok,true);
- const reloaded=await provider.initialize(f.options);assert.equal(reloaded.ok,true);assert.deepEqual(reloaded.loaded.documents[0].exact_excerpts[0],record);assert.equal(C.exactExcerptFreshness(reloaded.loaded.documents[0].exact_excerpts[0],reloaded.loaded.documents[0]),'stale');assert.equal(f.storage.getItem(legacy.KEY),raw);
- f.result.adapter.close();reloaded.adapter.close();
-});
-
-test('legacy fallback preserves exact snapshots and IDB CAS rejects lost-update excerpt saves',async()=>{
- globalThis.crypto??=webcrypto;
- const f=await persistenceFixture(),other=await provider.initialize(f.options),left=f.result.loaded.documents,right=other.loaded.documents;
- const first=legacy.create({adapter:f.result.adapter,getDocuments:()=>left}),second=legacy.create({adapter:other.adapter,getDocuments:()=>right});
- left[0].exact_excerpts.push(save(left[0],0,4,'left'));first.queueDocument('doc',left[0]);assert.equal((await first.flush()).ok,true);
- right[0].exact_excerpts.push(save(right[0],0,4,'right'));second.queueDocument('doc',right[0]);assert.equal((await second.flush()).ok,false);assert.equal(second.status('doc').status,'conflict');assert.equal(right[0].exact_excerpts.at(-1).id,'right');
- const fresh=await provider.initialize(f.options);assert.equal(fresh.loaded.documents[0].exact_excerpts.at(-1).id,'left');
+test('legacy adapter preserves exact snapshots through save and reload',async()=>{
  const raw=JSON.stringify({documents:[withExcerpt()]}),values=new Map([[legacy.KEY,raw]]),adapter=legacy.createLegacyAdapter({getStorage:()=>({getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)}),validate:C.validate});
  const loaded=adapter.load();assert.equal(loaded.ok,true);assert.equal(adapter.write(adapter.prepare(loaded.documents)).ok,true);assert.deepEqual(JSON.parse(values.get(legacy.KEY)).documents[0].exact_excerpts,withExcerpt().exact_excerpts);
- f.result.adapter.close();other.adapter.close();fresh.adapter.close();
 });
 
 
@@ -185,43 +163,21 @@ test('personal excerpt sidecars preserve legacy fingerprints and strictly valida
  for(const value of [null,[],0,false,'text',{'excerpt-one':null},{'excerpt-one':42},{orphan:''},{orphan:'thought'}]){
   const input={...doc,exact_excerpt_notes:value},before=JSON.stringify(input);
   assert.throws(()=>C.validate(input));assert.equal(JSON.stringify(input),before);
-  assert.throws(()=>C.mergeLibraryBackup({documents:[doc],active:'doc'},{format:'coconut-library',version:1,documents:[input]}));
+  assert.throws(()=>mergeBackup({documents:[doc],active:'doc'},{format:'coconut-library',version:1,documents:[input]}));
  }
  const project={project_kind:'audio_only',title:'Project',segments:[],podcast_source:{feed_url:'https://example.org/feed',episode_id:'episode',media_url:'https://example.org/audio.mp3',media_kind:'audio'}};
  for(const value of [{},null,{'excerpt-one':''}])assert.throws(()=>C.validate({...project,exact_excerpt_notes:value}));
-});
-
-test('personal-note helpers are copy-on-write, safe for special IDs, and preserve frozen evidence identity',()=>{
- for(const id of ['__proto__','constructor','toString']){
-  const doc=document(),record=save(doc,9,26,id);doc.exact_excerpts=[record];const snapshot=JSON.stringify(record);
-  const map=C.exactExcerptNotesWith(doc,id,'private');assert.equal(Object.getPrototypeOf(map),null);assert.equal(map[id],'private');assert.equal(doc.exact_excerpt_notes,undefined);
-  doc.exact_excerpt_notes=map;const next=C.exactExcerptNotesWith(doc,id,'');assert.notEqual(next,map);assert.equal(map[id],'private');assert.equal(Object.hasOwn(next,id),true);assert.equal(next[id],'');
-  assert.equal(C.validate({...doc,exact_excerpt_notes:next}).exact_excerpt_notes[id],'');
-  assert.equal(doc.exact_excerpts[0],record);assert.equal(JSON.stringify(record),snapshot);assert.equal(Object.isFrozen(record.snapshot),true);
-  assert.equal(C.exactExcerptDuplicate(doc,save(doc,9,26,'duplicate')),record);assert.equal(C.exactExcerptNote(doc,id),'private');
-  assert.deepEqual(C.exactExcerptState(record,doc),{freshness:'current',cueId:'one'});
-  assert.throws(()=>C.exactExcerptNotesWith(doc,'absent',''));assert.throws(()=>C.exactExcerptNotesWith(doc,id,null));assert.throws(()=>C.exactExcerptRemoval(doc,'absent'));
- }
  assert.equal(C.exactExcerptNote(document(),'__proto__'),'');
 });
 
-test('removing one exact excerpt prepares a coherent atomic patch without mutating live collections',()=>{
- const doc=withExcerpt(),first=doc.exact_excerpts[0],other=save(doc,0,4,'other');doc.exact_excerpts.push(other);doc.notes.one='whole cue note';doc.segments[0].saved_excerpt=true;
- doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,first.id,'first');doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,other.id,'second');
- const oldMap=doc.exact_excerpt_notes,oldRecords=doc.exact_excerpts,patch=C.exactExcerptRemoval(doc,first.id);
- assert.equal(doc.exact_excerpt_notes,oldMap);assert.equal(doc.exact_excerpts,oldRecords);assert.equal(oldMap[first.id],'first');assert.deepEqual(patch.exact_excerpts,[other]);assert.equal(patch.exact_excerpts[0],other);assert.equal(Object.hasOwn(patch.exact_excerpt_notes,first.id),false);assert.equal(patch.exact_excerpt_notes.other,'second');
- Object.assign(doc,patch);assert.doesNotThrow(()=>C.validate(doc));assert.equal(doc.notes.one,'whole cue note');assert.equal(doc.segments[0].saved_excerpt,true);
- const final=C.exactExcerptRemoval(doc,other.id);assert.deepEqual(final,{exact_excerpts:undefined,exact_excerpt_notes:undefined});Object.assign(doc,final);assert.doesNotThrow(()=>C.validate(doc));
-});
-
 test('exact notes share one capture across filters, retire old captures, and stay out of source search',()=>{
- const doc=withExcerpt(),record=doc.exact_excerpts[0],old=C.libraryCaptures([doc])[0];doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,record.id,'UniquePrivateThought');
+ const doc=withExcerpt(),record=doc.exact_excerpts[0],old=C.libraryCaptures([doc])[0];doc.exact_excerpt_notes=setExcerptNote(doc,record.id,'UniquePrivateThought');
  assert.equal(C.libraryCaptureCurrent(old,[doc]),false);
  for(const kind of ['all','note','excerpt']){const results=C.libraryCaptures([doc],'UniquePrivateThought',kind);assert.equal(results.length,1);assert.equal(results[0].key,old.key);assert.equal(results[0].note,'UniquePrivateThought');assert.equal(C.libraryCaptureCurrent(results[0],[doc]),true);}
- assert.equal(C.libraryMatches(doc,'UniquePrivateThought','all','title'),false);
- for(const scope of ['notes','text'])assert.equal(C.libraryMatches(doc,'UniquePrivateThought','all',scope),true);
+ assert.equal(matches(doc,'UniquePrivateThought','all','title'),false);
+ for(const scope of ['notes','text'])assert.equal(matches(doc,'UniquePrivateThought','all',scope),true);
  assert.equal(C.searchDocument(doc,'UniquePrivateThought','text').byCue.size,0);
- const current=C.libraryCaptures([doc])[0];doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,record.id,' \n\t');assert.equal(C.libraryCaptureCurrent(current,[doc]),false);assert.equal(C.libraryCaptures([doc],'','note').length,0);assert.equal(C.libraryCaptures([doc],'','excerpt').length,1);
+ const current=C.libraryCaptures([doc])[0];doc.exact_excerpt_notes=setExcerptNote(doc,record.id,' \n\t');assert.equal(C.libraryCaptureCurrent(current,[doc]),false);assert.equal(C.libraryCaptures([doc],'','note').length,0);assert.equal(C.libraryCaptures([doc],'','excerpt').length,1);
  doc.segments=[];assert.equal(C.exactExcerptFreshness(record,doc),'missing');assert.equal(C.libraryCaptures([doc]).length,1);
 });
 
@@ -229,30 +185,24 @@ test('cooperative note searches retire completed and in-progress work on copy-on
  const doc=withExcerpt(),tasks=[];doc.exact_excerpts=Array.from({length:4200},(_,i)=>({...doc.exact_excerpts[0],id:'e'+i}));
  const search=C.createLibraryNotebookSearch({getDocuments:()=>[doc],schedule:fn=>tasks.push(fn),now:()=>0,workSize:1});
  const pending=search.request('thought','note');assert.equal(pending.pending,true);tasks.shift()();
- doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,'e4199','thought');assert.equal(search.isCurrent(pending),false);while(tasks.length)tasks.shift()();assert.equal(pending.operation,null);
+ doc.exact_excerpt_notes=setExcerptNote(doc,'e4199','thought');assert.equal(search.isCurrent(pending),false);while(tasks.length)tasks.shift()();assert.equal(pending.operation,null);
  const completed=search.request('thought','note');while(tasks.length)tasks.shift()();assert.equal(completed.captures.length,1);assert.equal(search.isCurrent(completed),true);
- doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,'e4199','changed');assert.equal(search.isCurrent(completed),false);search.cancel();
+ doc.exact_excerpt_notes=setExcerptNote(doc,'e4199','changed');assert.equal(search.isCurrent(completed),false);search.cancel();
 });
 
 test('personal notes export separately escaped and restore without entering source or AI text',()=>{
- const doc=withExcerpt(),record=doc.exact_excerpts[0],sentinel='UniquePrivateThought <script>\n# heading **bold**';doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,record.id,sentinel);
+ const doc=withExcerpt(),record=doc.exact_excerpts[0],sentinel='UniquePrivateThought <script>\n# heading **bold**';doc.exact_excerpt_notes=setExcerptNote(doc,record.id,sentinel);
  const markdown=C.notebookMarkdown(doc);assert.match(markdown,/我的笔记：\n\n> UniquePrivateThought &lt;script&gt;\n> \\# heading \\\*\\\*bold/);assert.equal(markdown.indexOf(record.text)<markdown.indexOf('我的笔记：'),true);
  assert.match(C.libraryNotebookMarkdown([doc],['doc']),/UniquePrivateThought/);assert.doesNotMatch(C.libraryNotebookMarkdown([doc],[]),/UniquePrivateThought/);
  for(const output of [C.transcriptText(doc),C.subtitleExport(doc,'srt'),C.subtitleExport(doc,'vtt'),C.aiReadingMarkdown(doc)])assert.doesNotMatch(typeof output==='string'?output:output.text,/UniquePrivateThought/);
  const restored=C.validate(clone(doc));assert.equal(restored.exact_excerpt_notes[record.id],sentinel);
- const merged=C.mergeLibraryBackup({documents:[withExcerpt()],active:'doc'},{format:'coconut-library',version:1,documents:[doc]});assert.equal(merged.documents.length,2);assert.ok(merged.documents.some(item=>C.exactExcerptNote(item,record.id)===sentinel));
+ const merged=mergeBackup({documents:[withExcerpt()],active:'doc'},{format:'coconut-library',version:1,documents:[doc]});assert.equal(merged.documents.length,2);assert.ok(merged.documents.some(item=>C.exactExcerptNote(item,record.id)===sentinel));
  const project=C.validate({project_kind:'audio_only',title:'Project',segments:[],podcast_source:{feed_url:'https://example.org/feed',episode_id:'episode',media_url:'https://example.org/audio.mp3',media_kind:'audio'}});assert.equal(C.attachProjectTranscript(project,doc).exact_excerpt_notes[record.id],sentinel);
 });
 
-test('IDB and legacy persistence retain personal notes through save, reload, conflict and removal',async()=>{
- globalThis.crypto??=webcrypto;
- const initial=withExcerpt();initial.exact_excerpt_notes=C.exactExcerptNotesWith(initial,'excerpt-one','initial');
- const f=await persistenceFixture(initial),other=await provider.initialize(f.options),left=f.result.loaded.documents,right=other.loaded.documents;
- const first=legacy.create({adapter:f.result.adapter,getDocuments:()=>left}),second=legacy.create({adapter:other.adapter,getDocuments:()=>right});
- left[0].exact_excerpt_notes=C.exactExcerptNotesWith(left[0],'excerpt-one','left\r\n');first.queueDocument('doc',left[0]);assert.equal((await first.flush()).ok,true);
- right[0].exact_excerpt_notes=C.exactExcerptNotesWith(right[0],'excerpt-one','right');second.queueDocument('doc',right[0]);assert.equal((await second.flush()).ok,false);assert.equal(second.status('doc').status,'conflict');assert.equal(C.exactExcerptNote(right[0],'excerpt-one'),'right');
- const fresh=await provider.initialize(f.options);assert.equal(C.exactExcerptNote(fresh.loaded.documents[0],'excerpt-one'),'left\r\n');
- Object.assign(left[0],C.exactExcerptRemoval(left[0],'excerpt-one'));first.queueDocument('doc',left[0]);assert.equal((await first.flush()).ok,true);const removed=await provider.initialize(f.options);assert.equal(removed.loaded.documents[0].exact_excerpt_notes,undefined);assert.equal(removed.loaded.documents[0].exact_excerpts,undefined);
- const values=new Map([[legacy.KEY,JSON.stringify({documents:[initial]})]]),adapter=legacy.createLegacyAdapter({getStorage:()=>({getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)}),validate:C.validate});const loaded=adapter.load();loaded.documents[0].exact_excerpt_notes=C.exactExcerptNotesWith(loaded.documents[0],'excerpt-one','');assert.equal(adapter.write(adapter.prepare(loaded.documents)).ok,true);assert.equal(adapter.load().documents[0].exact_excerpt_notes['excerpt-one'],'');
- for(const result of [f.result,other,fresh,removed])result.adapter.close();
+test('legacy persistence retains personal notes through save and reload',async()=>{
+ const initial=withExcerpt();initial.exact_excerpt_notes=setExcerptNote(initial,'excerpt-one','initial');
+ const values=new Map([[legacy.KEY,JSON.stringify({documents:[initial]})]]),adapter=legacy.createLegacyAdapter({getStorage:()=>({getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)}),validate:C.validate});
+ const loaded=adapter.load();loaded.documents[0].exact_excerpt_notes=setExcerptNote(loaded.documents[0],'excerpt-one','');
+ assert.equal(adapter.write(adapter.prepare(loaded.documents)).ok,true);assert.equal(adapter.load().documents[0].exact_excerpt_notes['excerpt-one'],'');
 });

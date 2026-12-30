@@ -15,42 +15,46 @@ function controller(documents,options={}){
  const search=C.createLibrarySearch({getDocuments:()=>documents,getRevision:()=>revision,schedule:fn=>tasks.push(fn),now:()=>0,workSize:1,...options});
  return {search,tasks,edit(){revision++;},step(){assert.ok(tasks.length);tasks.shift()();},drain(){let guard=100000;while(tasks.length){assert.ok(guard-->0);tasks.shift()();}}};
 }
+function runSearch(doc,query,kind='all',scope='title'){
+ const ctl=controller([doc]),job=ctl.search.request(query,kind,scope);ctl.drain();return job;
+}
+const matches=(doc,query,kind='all',scope='title')=>runSearch(doc,query,kind,scope).docs.includes(doc);
+const savedHits=(doc,query,scope='title')=>runSearch(doc,query,'all',scope).savedHits.get(doc)||{hits:[],total:0};
 test('shelf scopes separate current sources from selected historical quote, personal note and attribution',()=>{
- const doc=fixture();doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,'saved-record','My unique thought needle');
- assert.equal(C.libraryMatches(doc,'needle','all','title'),false);
- assert.equal(C.libraryMatches(doc,'Historical','all','notes'),false);
- assert.equal(C.libraryMatches(doc,'thought','all','notes'),true);
- assert.equal(C.libraryMatches(doc,'Historical','all','text'),true);
- assert.equal(C.libraryMatches(doc,'Historical','audio','text'),false);
- assert.equal(C.libraryMatches(doc,'Historical','annotated','text'),true);
+ const doc=fixture();doc.exact_excerpt_notes=Object.assign(Object.create(null),{'saved-record':'My unique thought needle'});
+ assert.equal(matches(doc,'needle','all','title'),false);
+ assert.equal(matches(doc,'Historical','all','notes'),false);
+ assert.equal(matches(doc,'thought','all','notes'),true);
+ assert.equal(matches(doc,'Historical','all','text'),true);
+ assert.equal(matches(doc,'Historical','audio','text'),false);
+ assert.equal(matches(doc,'Historical','annotated','text'),true);
  assert.deepEqual(C.libraryHits(doc,'needle','text'),[]);
  assert.equal(C.searchDocument(doc,'needle','text').byCue.size,0);
  for(const [query,scope,field] of [['Historical','text','quote'],['thought','notes','note'],['needle','text','both']]){
-  const result=C.librarySavedHits(doc,query,scope);assert.equal(result.total,1);const hit=result.hits[0];
+  const result=savedHits(doc,query,scope);assert.equal(result.total,1);const hit=result.hits[0];
   assert.equal(hit.kind,'exact-excerpt');assert.equal(hit.matchFields,field);assert.equal(hit.captureKey,JSON.stringify([doc.key,'exact-excerpt','saved-record']));assert.equal(hit.key,hit.captureKey);
   assert.equal(Object.hasOwn(hit,'ids'),false);assert.equal(C.librarySavedHitCurrent(hit,[doc]),true);
  }
- const oldTitle=doc.exact_excerpts[0].snapshot.source.title;doc.title='new shelf title';assert.equal(C.librarySavedHits(doc,oldTitle,'text').total,0);
- for(const scope of ['title','notes','text'])assert.deepEqual(C.librarySavedHits(doc,' ',scope),{hits:[],total:0});
+ const oldTitle=doc.exact_excerpts[0].snapshot.source.title;doc.title='new shelf title';assert.equal(savedHits(doc,oldTitle,'text').total,0);
+ for(const scope of ['title','notes','text'])assert.deepEqual(savedHits(doc,' ',scope),{hits:[],total:0});
 });
 test('only selected quotation text is searchable, never captured context or corrections',()=>{
  const doc={...C.validate({title:'a',segments:[{id:'cue',text:'context selected remainder',original_text:'prior correction',start:0,end:1}]}),key:'a'};
  doc.exact_excerpts=[C.exactExcerptSnapshot(doc,doc.segments,[],8,16,{id:'record',createdAt:stamp})];doc.segments=[];
- assert.equal(C.librarySavedHits(doc,'selected','text').total,1);
- for(const query of ['context','remainder','prior correction'])assert.equal(C.librarySavedHits(doc,query,'text').total,0);
+ assert.equal(savedHits(doc,'selected','text').total,1);
+ for(const query of ['context','remainder','prior correction'])assert.equal(savedHits(doc,query,'text').total,0);
 });
 test('whitespace sidecars never match while independent quotation remains searchable and raw notes survive',()=>{
  const doc=fixture('quotation \u0085 more');
  for(const note of ['', ' \n\t', '\u0085\uFEFF']){
-  doc.exact_excerpt_notes={'saved-record':note};assert.equal(C.librarySavedHits(doc,'\u0085','notes').total,0);
-  const hit=C.librarySavedHits(doc,'quotation','text').hits[0];assert.equal(hit.noteSnippet,null);assert.equal(hit.note,note);
+  doc.exact_excerpt_notes={'saved-record':note};assert.equal(savedHits(doc,'\u0085','notes').total,0);
+  const hit=savedHits(doc,'quotation','text').hits[0];assert.equal(hit.noteSnippet,null);assert.equal(hit.note,note);
  }
- delete doc.exact_excerpt_notes;assert.equal(C.librarySavedHits(doc,'quotation','text').total,1);
+ delete doc.exact_excerpt_notes;assert.equal(savedHits(doc,'quotation','text').total,1);
 });
 test('distinct historical identities retain complete counts and bounded previews without displacing live hits',()=>{
  const doc=fixture('needle',4103);doc.segments=[{id:'saved-record',text:'needle live',start:0,end:1}];doc.notes['saved-record']='needle note';
- const result=C.librarySavedHits(doc,'needle','text');assert.equal(result.total,4103);assert.equal(result.hits.length,3);assert.equal(new Set(result.hits.map(h=>h.captureKey)).size,3);
- assert.equal(C.librarySavedHits(doc,'needle','text',0).total,4103);assert.equal(C.librarySavedHits(doc,'needle','text',0).hits.length,0);
+ const result=savedHits(doc,'needle','text');assert.equal(result.total,4103);assert.equal(result.hits.length,3);assert.equal(new Set(result.hits.map(h=>h.captureKey)).size,3);
  assert.deepEqual(C.libraryHits(doc,'needle','text').map(h=>h.kind),['note','text']);
  const ctl=controller([doc]),job=ctl.search.request('needle','all','text');assert.equal(job.pending,true);assert.equal(job.savedHits.size,0);ctl.step();assert.equal(job.savedHits.size,0);ctl.drain();
  assert.deepEqual(job.savedHits.get(doc),result);assert.equal(job.docs.length,1);assert.equal(ctl.search.request('needle','all','text'),job);assert.equal(ctl.tasks.length,0);
@@ -97,12 +101,12 @@ test('browser classic script order loads lazy passage helper without a circular 
  vm.runInContext(readFileSync(new URL('../reader/editions.js',import.meta.url),'utf8'),context);
  vm.runInContext(readFileSync(new URL('../reader/core.js',import.meta.url),'utf8'),context);
  vm.runInContext(readFileSync(new URL('../reader/passages.js',import.meta.url),'utf8'),context);
- const doc=fixture();assert.equal(context.Coconut.librarySavedHits(doc,'needle','text').total,1);
+ const doc=fixture();assert.equal(context.Coconut.createLibrarySearch({getDocuments:()=>[doc]}).request('needle','all','text').savedHits.get(doc).total,1);
 });
 test('long repetitive queries span many checkpoints without truncation or context-field joins',()=>{
  const needle='a'.repeat(7000)+'b',doc=fixture('original'),record=doc.exact_excerpts[0];
  doc.exact_excerpts=[Object.freeze({...record,text:'a'.repeat(90000)+'b'})];doc.exact_excerpt_notes={'saved-record':'tail'};
  const ctl=controller([doc]),job=ctl.search.request(needle,'all','text');ctl.drain();assert.equal(job.savedHits.get(doc).total,1);assert.ok(job.savedHits.get(doc).hits[0].quoteSnippet.match.endsWith('…'));
- assert.equal(C.librarySavedHits(doc,'b tail','text').total,0);
+ assert.equal(savedHits(doc,'b tail','text').total,0);
  const job2=ctl.search.request('missing','all','text');ctl.step();ctl.search.cancel();ctl.drain();assert.equal(job2.savedHits.size,0);
 });

@@ -23,7 +23,6 @@ test('restore plan maps every input to its exact live destination, including col
  assert.deepEqual(plan.entries.map(entry=>[entry.sourceKey,entry.document.key,entry.outcome]),[['same','same-restored-2','conflict'],['alias','same','duplicate'],['new','new','added'],['new-alias','new','duplicate']]);
  assert.equal(plan.entries[1].document,old);assert.equal(plan.entries[2].document,plan.entries[3].document);
  assert.equal(plan.library.active,'same-restored-2');assert.equal(plan.library.documents.length,4);assert.equal(JSON.stringify(current),before);
- assert.deepEqual(clone(C.mergeLibraryBackup(current,backup)),clone(plan.library));
  assert.deepEqual(C.planLibraryBackup(plan.library,backup).entries.map(entry=>entry.outcome),['duplicate','duplicate','duplicate','duplicate']);
 });
 

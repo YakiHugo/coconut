@@ -9,8 +9,8 @@ import type { AppStore } from '../app/store';
 import { createRecoveryController, type Domain, type AttachScope, type RecoveryController } from './controller';
 // Session lifetime only. Closing this panel or navigating never erases a paste draft.
 const sessions = new WeakMap<AppStore, Map<string, RecoveryController>>();
-export function SubtitleRecovery({store,targetKey,label,panel}: {
-  store: AppStore; targetKey?: string; label?: string; panel?: 'file'|'paste';
+export function SubtitleRecovery({store,targetKey,label,panel,active=true}: {
+  store: AppStore; targetKey?: string; label?: string; panel?: 'file'|'paste'; active?: boolean;
 }) {
   const attach=Boolean(panel&&targetKey);
   const controller = useMemo(() => {
@@ -53,6 +53,11 @@ export function SubtitleRecovery({store,targetKey,label,panel}: {
     else if(panel&&controller.getSnapshot().paused)controller.resume();
   },[controller,attach,panel]);
   const picker=useOwnedPicker({scope:'subtitle:'+ (targetKey||'standalone'),setActivity:store.setActivity,reason:'正在选择字幕文件'});
+  const wasActive=useRef(active);
+  useEffect(()=>{
+    if(wasActive.current&&!active){picker.controller.retire();controller.pause();}
+    wasActive.current=active;
+  },[active,picker.controller,controller]);
   useEffect(()=>{
     const retire=()=>controller.pause();
     window.addEventListener('pagehide',retire);
@@ -137,8 +142,8 @@ export function SubtitleRecovery({store,targetKey,label,panel}: {
     </div>
   </>;
   if(panel)return <section className="subtitle-recovery" aria-label="字幕预览与核对">{content}</section>;
-  return <details className="subtitle-recovery" onToggle={event=>{if(!event.currentTarget.open){picker.controller.retire();controller.pause();}}}>
-    <summary>{label||'导入 SRT / VTT 字幕'}</summary>
+  return <section className="subtitle-recovery" aria-label={label||'导入本地字幕'}>
+    <h3>{label||'导入本地字幕'}</h3>
     {content}
-  </details>;
+  </section>;
 }

@@ -1,6 +1,6 @@
 (function (root) {
 	"use strict";
- const BACKUP_REVIEW_BYTES=50*1024*1024, SUBTITLE_IMPORT_BYTES=15*1024*1024;
+ const SUBTITLE_IMPORT_BYTES=15*1024*1024;
  // Only BOMs identify an encoding automatically. Legacy encodings require
  // an explicit choice; fatal decoding never silently replaces source bytes.
  const SUBTITLE_ENCODINGS=Object.freeze([
@@ -36,10 +36,6 @@
   return {version:1,identity:value.identity,offset:Math.round(value.offset*1000)/1000};
  }
  function mediaTimingOffset(doc,identity){const value=mediaTiming(doc?.media_timing);return identity&&value?.identity===identity?value.offset:0;}
- function mediaTimingRange(range,offset,duration){
-  const start=range?.start+offset,end=range?.end+offset;
-  return Number.isFinite(start)&&Number.isFinite(end)&&Number.isFinite(duration)&&start>=0&&end>start&&end<=duration?{...range,start,end}:null;
- }
 	function time(seconds) {
 		const n = Math.max(0, Math.floor(seconds));
 		return (
@@ -144,18 +140,11 @@
   if(!origin)return '';
   return JSON.stringify(origin.kind==='direct_media'?['direct_media',origin.media_url]:['podcast',origin.feed_url,origin.episode_id]);
  }
- // Episode identity chooses a library project; media identity separately owns
- // temporary publisher bytes. A new enclosure/type must never inherit old audio.
- function podcastMediaIdentity(doc) {
-  const source=podcastSource(doc?.podcast_source),episode=audioProjectIdentity(doc);
-  return episode&&source?.media_url&&['audio','video'].includes(source.media_kind)?JSON.stringify([episode,source.media_url,source.media_kind]):'';
- }
  function hasProjectAnnotations(doc){return Boolean(doc&&Object.hasOwn(doc,'project_note')&&Array.isArray(doc.timestamp_bookmarks));}
  // Presence is a view/export decision only: never trim or rewrite a saved note.
  // Unicode White_Space includes NEL; FEFF also follows JavaScript trim semantics.
  // Zero-width joiners and combining marks are not whitespace.
  function hasNoteContent(value){return typeof value==='string'&&/[^\p{White_Space}\uFEFF]/u.test(value);}
- function segmentNoteCount(doc){return doc.segments.reduce((count,segment)=>count+Number(hasNoteContent(doc.notes?.[segment.id])),0);}
  // A timestamp bookmark is useful even without a note, and counts as one item.
  function projectAnnotationCount(doc){return Number(hasNoteContent(doc.project_note))+(doc.timestamp_bookmarks?.length||0);}
  // Manual chapters are live cue navigation, not media bookmarks or historical excerpts.
@@ -511,7 +500,6 @@
   }
   return {windows,selected:runs.flat().length,total:windows.reduce((n,w)=>n+w.segments.length,0),sent:new Set(windows.flatMap(w=>w.snapshot.map(c=>c.id))).size};
  }
- const SUMMARY_QUESTION=Summaries.QUESTION;
  function summaryReadiness(doc) {
   if(isReadingCollection(doc))return {ready:false,reason:"成果集不是原文，不能作为整篇摘要来源。"};
   try {const plan=Summaries.plan(doc);return {ready:true,reason:'',characters:plan.characters,plan};}
@@ -591,9 +579,6 @@
   if(isReadingCollection(doc))return 0;
   return isAudioProject(doc)?doc.media_duration||0:doc.segments.reduce((end,segment)=>Math.max(end,segment.end),0);
  }
- function libraryMatches(doc, query, kind='all', scope='title') {
-  return drainSearch(librarySelectionSteps(doc,query,kind,scope)).match;
- }
  // Return small, source-backed previews, never HTML or a synthetic summary.
  function librarySnippet(value, query) {
   if(typeof value!=='string'||!query.trim())return null;
@@ -629,7 +614,6 @@
  // Saved quotations have historical record ownership, never cue navigation IDs.
  // Keep their bounded preview group separate from current-source libraryHits.
  const savedHitOwners=new WeakMap();
- function librarySavedHits(doc,query,scope='title',limit=3){return drainSearch(librarySavedHitSteps(doc,query,scope,limit));}
  function* librarySavedHitSteps(doc,query,scope,limit=3){
   const result={hits:[],total:0},needle=query.trim().toLocaleLowerCase();
   if(!needle||scope!=='notes'&&scope!=='text')return result;
@@ -692,51 +676,6 @@
   const owner=libraryTranslationOwners.get(hit);if(!owner||owner.revision!==searchRevision||!documents.includes(owner.doc))return false;
   const {doc,cue,index,item,first}=owner;
   return doc.key===owner.key&&doc.language===owner.language&&doc.segments===owner.segments&&doc.segments[index]===cue&&cue.id===hit.id&&cue.text===first.sourceText&&item.text===first.text&&cue.translations?.[hit.language]===item&&translationCurrent(cue,doc,item);
- }
- function* libraryTranslationHitCurrentSteps(hit,documents){
-  if(!libraryTranslationHitCurrent(hit,documents))return false;
-  const owner=libraryTranslationOwners.get(hit),{doc,contributions,first,last}=owner;
-  for(let index=first.index;index<=last.index;index++){
-   const cue=doc.segments[index],saved=contributions.get(cue?.id),item=cue?.translations?.[hit.language];
-   if(!saved||saved.index!==index||saved.cue!==cue||saved.item!==item||saved.text!==item.text||saved.sourceText!==cue.text||saved.start!==cue.start||saved.end!==cue.end||saved.speaker!==(cue.speaker??null)||!translationCurrent(cue,doc,item))return false;
-   if((index-first.index+1)%128===0)yield;
-  }
-  return libraryTranslationHitCurrent(hit,documents);
- }
- // A bounded, best-effort view preference. Never serialize document content.
- // Read before each write so ordinary alternating windows retain each other's
- // events; localStorage is not an atomic multi-window transaction.
- function createReadingRecency({getStorage,now=()=>Date.now(),limit=512}={}) {
-  const key='coconut-reading-recency-v1';
-  let events=new Map();
-  function merge(raw){
-   try{
-    const data=JSON.parse(raw);if(data?.version!==1||!Array.isArray(data.events))return;
-    for(const item of data.events){
-     if(!Array.isArray(item)||item.length!==3)continue;
-     const [id,time,removed]=item;
-     if(typeof id!=='string'||!id||id.length>1024||!Number.isSafeInteger(time)||time<1||typeof removed!=='boolean')continue;
-     const previous=events.get(id);
-     if(!previous||time>previous[1]||time===previous[1]&&removed)events.set(id,item);
-    }
-   }catch{} // Corrupt/denied preferences never prevent reading or content saves.
-  }
-  function trim(){
-   events=new Map([...events.values()].sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:a[0]>b[0]?1:0)).slice(0,limit).map(item=>[item[0],item]));
-  }
-  function refresh(){try{merge(getStorage().getItem(key));}catch{}trim();}
-  function record(id,removed=false){
-   if(typeof id!=='string'||!id||id.length>1024)return;
-   refresh();
-   // A monotonic local event also works when the system clock moves backwards.
-   const latest=Math.max(0,...[...events.values()].map(item=>item[1]));
-   const time=Math.max(1,Math.trunc(now())||1,latest+1);
-   if(!Number.isSafeInteger(time))return;
-   events.set(id,[id,time,removed]);trim();
-   try{getStorage().setItem(key,JSON.stringify({version:1,events:[...events.values()]}));}catch{}
-  }
-  refresh();
-  return {key,refresh,record,time:id=>{const item=events.get(id);return item&&!item[2]?item[1]:0;}};
  }
  // Reading location is a small UI preference, separate from explicit bookmarks
  // and document content. Each window keeps its own choices; a new window uses
@@ -916,16 +855,6 @@
   }
   return yield* cache.index.searchSteps(query,scope);
  }
- let lastSearchQuery='',lastSearchNeedle='';
- function searchNeedle(query){if(query!==lastSearchQuery){lastSearchQuery=query;lastSearchNeedle=query.trim().toLocaleLowerCase();}return lastSearchNeedle;}
- function matchesSegment(segment, doc, query, notesOnly=false, excerptsOnly=false) {
-  const note=doc.notes?.[segment.id],hasNote=hasNoteContent(note),needle=searchNeedle(query);
-  if(notesOnly&&!hasNote||excerptsOnly&&segment.saved_excerpt!==true)return false;
-  if(!needle)return true;
-  // Metadata fields are independent and live. Never invent a phrase by joining
-  // original, speaker, note, or different translation-language fields together.
-  return searchDocument(doc,needle).byCue.has(segment.id)||[segment.speaker||'',hasNote?note:''].some(text=>text.toLocaleLowerCase().includes(needle));
- }
 
  // Exact excerpts are immutable historical evidence, separate from live whole-cue bookmarks.
  // Stored offsets are UTF-16; capture additionally enforces current grapheme boundaries.
@@ -1001,18 +930,6 @@
  }
  // Tolerant accessor only; editing callers must separately retain live record ownership.
  function exactExcerptNote(doc,id){return Object.hasOwn(doc.exact_excerpt_notes||{},id)&&typeof doc.exact_excerpt_notes[id]==='string'?doc.exact_excerpt_notes[id]:'';}
- function exactExcerptTarget(doc,id){if(isAudioProject(doc)||typeof id!=='string'||!doc.exact_excerpts?.some(record=>record.id===id))exactError();}
- function exactExcerptNotesWith(doc,id,text){
-  exactExcerptTarget(doc,id);if(typeof text!=='string')exactError();
-  const notes=exactExcerptNotes(doc,doc.exact_excerpts)||Object.create(null);notes[id]=text;return notes;
- }
- // Assign/delete both returned fields synchronously on the live document, then queue once.
- function exactExcerptRemoval(doc,id){
-  exactExcerptTarget(doc,id);
-  const notes=exactExcerptNotes(doc,doc.exact_excerpts),records=doc.exact_excerpts.filter(record=>record.id!==id);
-  if(notes)delete notes[id];
-  return {exact_excerpts:records.length?records:undefined,exact_excerpt_notes:notes&&Object.keys(notes).length?notes:undefined};
- }
  function exactExcerptSnapshot(doc,cues,separators,from,to,{id,createdAt}={}){
   if(isAudioProject(doc)||!Array.isArray(cues)||!cues.length)exactError();
   const first=doc.segments.indexOf(cues[0]);if(first<0||cues.some((cue,index)=>doc.segments[first+index]!==cue))exactError();
@@ -1117,16 +1034,6 @@
   }
   return result;
  }
- function translationSelectionInfo(model,from,to){
-  const owner=translationSelectionOwners.get(model);if(!owner||!exactBoundary(model.text,from)||!exactBoundary(model.text,to)||to<=from)exactError();
-  let offset=0;const entries=[];
-  for(const [index,entry] of owner.entries.entries()){
-   if(index)offset+=model.separators[index-1].length;
-   if(Math.max(0,from-offset)<Math.min(entry.evidence.translation.text.length,to-offset))entries.push(entry.evidence);
-   offset+=entry.evidence.translation.text.length;
-  }
-  if(!entries.length)exactError();return exactTranslationInfo(entries);
- }
  function exactExcerptTranslation(record){
   if(record.version!==2)return null;
   const selected=new Set(exactExcerptTranslationParts(record).map(part=>part.cue.id));
@@ -1143,7 +1050,6 @@
    ...(translation.qualityWarnings.length?['当时译文质量提示：'+translation.qualityWarnings.map(markdownText).join('、')]:[]),
    '仅保留摘录时已存译文及直接依据，不是完整翻译修订历史。'].join('\n');
  }
- function exactExcerptText(record){return record.text;}
  function exactExcerptSource(record){return record.snapshot.source;}
  function exactExcerptCount(doc){return doc.exact_excerpts?.length||0;}
  function exactExcerptDuplicate(doc,record){return (doc.exact_excerpts||[]).find(item=>exactEqual(item.snapshot,record.snapshot)&&exactEqual(item.translation,record.translation))||null;}
@@ -1171,142 +1077,12 @@
  function exactExcerptFreshnessBatch(records,doc){return new Map([...exactExcerptStateBatch(records,doc)].map(([id,state])=>[id,state.freshness]));}
  function exactExcerptFreshness(record,doc){return exactExcerptState(record,doc).freshness;}
 
- // Correction plans are local capabilities: no serialized plan can authorize a
- // write, and even an equal-looking replacement document requires a new preview.
- // New labels match the existing passage-answer snapshot speaker bound.
- const SPEAKER_CORRECTION_LABEL_LIMIT=1000;
- const speakerCorrectionPlans=new WeakMap(),speakerCorrectionVersions=new WeakMap();
- function speakerCorrectionTargets(doc,cueId,scope){
-  if(!doc||!Array.isArray(doc.segments)||!['cue','speaker'].includes(scope))throw new Error('说话人修正范围无效');
-  const selected=doc.segments.find(cue=>cue.id===cueId);
-  if(!selected||typeof selected.speaker!=='string'||!selected.speaker.trim())throw new Error('此片段没有可修正的结构化说话人标签');
-  const sameSpeaker=cue=>{
-   if(cue.speaker!==selected.speaker)return false;
-   if(selected.speaker_scope!=='chunk')return cue.speaker_scope!=='chunk';
-   return cue.speaker_scope==='chunk'&&cue.chunk_index===selected.chunk_index&&
-    (selected.speaker_id?cue.speaker_id===selected.speaker_id:cue.id===selected.id);
-  };
-  return {selected,targets:doc.segments.flatMap((cue,position)=>
-   (scope==='cue'?cue.id===cueId:sameSpeaker(cue))?[{cue,position}]:[])};
- }
  function speakerCorrectionOrigin(cue){
   if(Object.hasOwn(cue,'original_speaker')){
    if(typeof cue.original_speaker!=='string'||!cue.original_speaker.trim())throw new Error('原始说话人标签无效');
    return cue.original_speaker;
   }
   return cue.speaker;
- }
- function createSpeakerCorrectionPreview(doc,{cueId,scope='cue',action='rename',speaker}={}){
-  if(!['rename','restore'].includes(action))throw new Error('说话人修正操作无效');
-  if(action==='rename'&&(typeof speaker!=='string'||!speaker.trim()))throw new Error('说话人标签不能为空');
-  const {selected,targets}=speakerCorrectionTargets(doc,cueId,scope);
-  const next=action==='rename'?(speaker===selected.speaker?speaker:speaker.trim()):null;
-  if(action==='rename'&&next!==selected.speaker&&next.length>SPEAKER_CORRECTION_LABEL_LIMIT)throw new Error('新的说话人标签最多 1,000 字符，请缩短后重新预览');
-  const changes=targets.map(({cue,position})=>{
-   const original=speakerCorrectionOrigin(cue),toSpeaker=action==='restore'?original:next;
-   // Retain only displayed fields and restoration provenance by value. Large
-   // translations/history are unrelated, and strings need no serialized copy.
-   return {id:cue.id,position,start:cue.start,end:cue.end,text:cue.text,fromSpeaker:cue.speaker,
-    speakerId:cue.speaker_id,speakerScope:cue.speaker_scope,chunkIndex:cue.chunk_index,
-    hasOriginalSpeaker:Object.hasOwn(cue,'original_speaker'),originalSpeaker:cue.original_speaker,
-    toSpeaker,changed:cue.speaker!==toSpeaker};
-  });
-  const preview=Object.freeze({cueId,scope,action,fromSpeaker:selected.speaker,toSpeaker:next,mixed:new Set(changes.map(change=>change.toSpeaker)).size>1,total:targets.length,
-   changedCount:changes.filter(change=>change.changed).length,
-   preview:Object.freeze(targets.slice(0,8).map(({cue},i)=>Object.freeze({id:cue.id,start:cue.start,end:cue.end,
-    text:cue.text.length>240?cue.text.slice(0,239).replace(/[\uD800-\uDBFF]$/,'')+'…':cue.text,
-    fromSpeaker:cue.speaker,toSpeaker:changes[i].toSpeaker}))),truncated:targets.length>8});
-  speakerCorrectionPlans.set(preview,{doc,version:speakerCorrectionVersions.get(doc)||0,changes});
-  return preview;
- }
- function applySpeakerCorrectionPreview(doc,preview){
-  const plan=speakerCorrectionPlans.get(preview),conflict=()=>{throw new Error('说话人标签或片段已变化，请重新预览后再保存');};
-  if(!plan||plan.doc!==doc||plan.version!==(speakerCorrectionVersions.get(doc)||0))return conflict();
-  let current;try{current=speakerCorrectionTargets(doc,preview.cueId,preview.scope);}catch{return conflict();}
-  if(current.selected.speaker!==preview.fromSpeaker||current.targets.length!==plan.changes.length||
-   current.targets.some(({cue,position},i)=>{
-    const saved=plan.changes[i];
-    return position!==saved.position||cue.id!==saved.id||cue.start!==saved.start||cue.end!==saved.end||
-     cue.text!==saved.text||cue.speaker!==saved.fromSpeaker||Object.hasOwn(cue,'original_speaker')!==saved.hasOriginalSpeaker||
-     cue.speaker_id!==saved.speakerId||cue.speaker_scope!==saved.speakerScope||cue.chunk_index!==saved.chunkIndex||
-     cue.original_speaker!==saved.originalSpeaker;
-   }))return conflict();
-  // Build everything before the single synchronous document assignment. Unrelated
-  // cues and nested records retain identity; only speaker/provenance may change.
-  const changed=plan.changes.filter(change=>change.changed),byPosition=new Map(changed.map(change=>[change.position,change]));
-  const segments=changed.length?doc.segments.map((cue,position)=>{
-   const change=byPosition.get(position);
-   return change?{...cue,speaker:change.toSpeaker,...(!Object.hasOwn(cue,'original_speaker')?{original_speaker:cue.speaker}:{})}:cue;
-  }):null;
-  speakerCorrectionPlans.delete(preview);
-  if(segments){doc.segments=segments;speakerCorrectionVersions.set(doc,plan.version+1);invalidateSearch(doc);}
-  return {changed:changed.length>0,changedCount:changed.length,cueIds:changed.map(change=>change.id)};
- }
-
- // Local, single-use previews and one undo capability per live document. These
- // are intentionally absent from JSON: historical records remain immutable.
- const sourceCorrectionPlans=new WeakMap(),sourceCorrectionUndos=new WeakMap(),sourceCorrectionVersions=new WeakMap();
- let latestSourceCorrection=null;
- function sourceCorrectionCue(cue,position){return {id:cue.id,position,start:cue.start,end:cue.end,text:cue.text,
-  hasOriginal:Object.hasOwn(cue,'original_text'),original:cue.original_text};}
- function sourceCorrectionSame(cue,saved,position){return !!cue&&position===saved.position&&cue.id===saved.id&&cue.start===saved.start&&cue.end===saved.end&&cue.text===saved.text&&Object.hasOwn(cue,'original_text')===saved.hasOriginal&&cue.original_text===saved.original;}
- function createSourceCorrectionPreview(doc,{find,replacement}={}){
-  if(!doc||!Array.isArray(doc.segments)||typeof find!=='string'||!find.length)throw Error('查找原文不能为空');
-  if(typeof replacement!=='string')throw Error('替换文字无效');
-  const source=doc.segments.map(sourceCorrectionCue),hits=[];let cueCount=0;
-  for(const cue of source){
-   let offset=0,matched=false;
-   while((offset=cue.text.indexOf(find,offset))!==-1){
-    matched=true;
-    // Only short local context is repeated per hit, never translations/history
-    // or whole cue strings. The complete source is retained once in the plan.
-    let from=Math.max(0,offset-65),to=Math.min(cue.text.length,offset+find.length+65);
-    if(from&&/[\uDC00-\uDFFF]/.test(cue.text[from]))from--;
-    if(to<cue.text.length&&/[\uD800-\uDBFF]/.test(cue.text[to-1]))to++;
-    hits.push(Object.freeze({index:hits.length,id:cue.id,position:cue.position,start:cue.start,end:cue.end,offset,
-     before:(from?'…':'')+cue.text.slice(from,offset),match:find,after:cue.text.slice(offset+find.length,to)+(to<cue.text.length?'…':''),replacement}));
-    offset+=find.length;
-   }
-   if(matched)cueCount++;
-  }
-  const preview=Object.freeze({find,replacement,total:hits.length,cueCount,changes:find!==replacement,hits:Object.freeze(hits)});
-  sourceCorrectionPlans.set(preview,{doc,source,version:sourceCorrectionVersions.get(doc)||0});return preview;
- }
- function applySourceCorrectionPreview(doc,preview,selectedIndices){
-  const plan=sourceCorrectionPlans.get(preview),conflict=()=>{throw Error('整篇原文或片段顺序已变化，请重新预览后再应用');};
-  if(!plan||plan.doc!==doc||plan.version!==(sourceCorrectionVersions.get(doc)||0)||doc.segments.length!==plan.source.length||plan.source.some((cue,i)=>!sourceCorrectionSame(doc.segments[i],cue,i)))return conflict();
-  const selected=selectedIndices===undefined?preview.hits.map(hit=>hit.index):selectedIndices;
-  if(!Array.isArray(selected)||selected.some(index=>!Number.isInteger(index)||index<0||index>=preview.hits.length)||new Set(selected).size!==selected.length)throw Error('所选位置无效，请重新预览');
-  const byPosition=new Map();
-  if(preview.changes)for(const index of [...selected].sort((a,b)=>a-b)){const hit=preview.hits[index];if(!byPosition.has(hit.position))byPosition.set(hit.position,[]);byPosition.get(hit.position).push(hit);}
-  const changes=[];
-  for(const [position,hits] of byPosition){
-   const saved=plan.source[position];let text='',offset=0;
-   for(const hit of hits){text+=saved.text.slice(offset,hit.offset)+preview.replacement;offset=hit.offset+preview.find.length;}
-   text+=saved.text.slice(offset);
-   if(!text.trim())throw Error('修正后第 '+(position+1)+' 个原片段会成为空白；请保留文字或取消该处选择');
-   if(text!==saved.text)changes.push({before:saved,after:{...saved,text,hasOriginal:true,original:saved.hasOriginal?saved.original:saved.text},occurrences:hits.length});
-  }
-  const map=new Map(changes.map(change=>[change.before.position,change]));
-  const segments=changes.length?doc.segments.map((cue,position)=>{const change=map.get(position);return change?{...cue,text:change.after.text,...(!change.before.hasOriginal?{original_text:change.before.text}:{})}:cue;}):null;
-  sourceCorrectionPlans.delete(preview);
-  let undo=null;
-  if(segments){
-   undo=Object.freeze({changedCount:changes.length,occurrenceCount:changes.reduce((sum,change)=>sum+change.occurrences,0)});
-   if(latestSourceCorrection)sourceCorrectionUndos.delete(latestSourceCorrection);
-   sourceCorrectionUndos.set(undo,{doc,changes});latestSourceCorrection=undo;
-   doc.segments=segments;sourceCorrectionVersions.set(doc,plan.version+1);invalidateSearch(doc);
-  }
-  return {changed:!!segments,changedCount:changes.length,occurrenceCount:undo?.occurrenceCount||0,cueIds:changes.map(change=>change.before.id),undo};
- }
- function undoSourceCorrection(doc,undo){
-  const plan=sourceCorrectionUndos.get(undo);
-  if(!plan||plan.doc!==doc||latestSourceCorrection!==undo||plan.changes.some(change=>!sourceCorrectionSame(doc.segments[change.after.position],change.after,change.after.position)))throw Error('本批相关原文已被后续修改或移动，不能覆盖；请逐段核对。本批撤销未应用。');
-  const changes=new Map(plan.changes.map(change=>[change.before.position,change]));
-  const segments=doc.segments.map((cue,position)=>{const change=changes.get(position);if(!change)return cue;const restored={...cue,text:change.before.text};if(change.before.hasOriginal)restored.original_text=change.before.original;else delete restored.original_text;return restored;});
-  doc.segments=segments;latestSourceCorrection=null;sourceCorrectionUndos.delete(undo);
-  sourceCorrectionVersions.set(doc,(sourceCorrectionVersions.get(doc)||0)+1);invalidateSearch(doc);
-  return {changed:true,changedCount:plan.changes.length,cueIds:plan.changes.map(change=>change.before.id)};
  }
 
  // Collections are library entries, never synthetic transcripts or AI source.
@@ -1562,14 +1338,6 @@
   lines.push("完整编辑和恢复请保留 Coconut JSON 备份；本文件不包含媒体或订阅凭据。","");
   return lines.join("\n");
  }
- function parseReadingTime(value) {
-  const parts=String(value).trim().split(":");
-  if(parts.length>3 || !parts.length || parts.some((part,i)=>!(i===parts.length-1 ? /^\d+(?:\.\d{1,3})?$/ : /^\d+$/).test(part)))return null;
-  const numbers=parts.map(Number);
-  if(numbers.slice(1).some(n=>n>=60))return null;
-  const seconds=numbers.reduce((sum,n)=>sum*60+n,0);
-  return Number.isFinite(seconds) && seconds<=Number.MAX_SAFE_INTEGER/1000 ? seconds : null;
- }
  // Snapshot the cue timeline for repeated playback lookups. Source order, not
  // chronological order, wins overlaps, exactly as Array.findLast does. Each
  // node bounds its source-order interval; right-first traversal finds the last
@@ -1598,10 +1366,6 @@
    return visit(1);
   }
   return Object.freeze({find});
- }
- function segmentAtTime(doc,seconds) {
-  if(!Number.isFinite(seconds) || seconds<0 || !doc.segments.length || seconds>doc.segments.reduce((end,s)=>Math.max(end,s.end),0))return null;
-  return doc.segments.findLast(s=>s.start<=seconds && s.end>=seconds) || doc.segments.find(s=>s.start>=seconds) || null;
  }
  // Reading export uses the same display-only paragraphs as the reader, not subtitle syntax.
  function transcriptText(doc, target='', options={}) {
@@ -1715,7 +1479,6 @@
   const preferred=mapping.get(backup.active)||current.active;
   return {library:{documents,active:documents.some(doc=>doc.key===preferred&&!isReadingCollection(doc))?preferred:documents.find(doc=>!isReadingCollection(doc))?.key||null},entries};
  }
- function mergeLibraryBackup(current,backup){return planLibraryBackup(current,backup).library;}
 
 	function notebookSegments(doc) {
 		return doc.segments.filter(s => s.saved_excerpt === true || hasNoteContent(doc.notes?.[s.id]));
@@ -2100,7 +1863,7 @@
 	function parse(text, filename) {
 		return parseWithDiagnostics(text, filename).document;
 	}
-	const api = { ANSWER_INPUT_CHARACTERS, answerInputCharacters, answerInputLimitReason, createSourceCorrectionPreview, applySourceCorrectionPreview, undoSourceCorrection, parsePastedSubtitles, subtitleEncodings, decodeSubtitleBytes, translationSelectionInfo, translationSelectionModels, pairedExactExcerptSnapshot, exactExcerptTranslation, exactExcerptTranslationParts, normalizeReadingChapters, readingChapters, createReadingChapter, updateReadingChapter, readingChaptersWith, isReadingCollection, normalizeReadingCollection, createReadingCollection, collectionItemFromCapture, readingCollectionItemKey, readingCollectionItemState, readingCollectionMarkdown, SPEAKER_CORRECTION_LABEL_LIMIT, createSpeakerCorrectionPreview, applySpeakerCorrectionPreview, createLibraryBackupSelection, librarySavedHits, librarySavedHitCurrent, libraryTranslationHitCurrent, libraryTranslationHitCurrentSteps, exactExcerptNote, exactExcerptNotesWith, exactExcerptRemoval, exactExcerptSnapshot, exactExcerptText, exactExcerptParts, exactExcerptSource, exactExcerptCount, exactExcerptDuplicate, exactExcerptFreshness, exactExcerptFreshnessBatch, exactExcerptState, exactExcerptStateBatch, createReadingRecency, createReadingViews, createLibrarySearch, createLibraryNotebookSearch, libraryCaptureSteps, libraryCaptureCurrent, libraryCaptures, libraryNotebookMarkdown, mediaTiming, mediaTimingOffset, mediaTimingRange, localMediaSource, searchDocument, invalidateSearch, manualReviewSnapshot, manualReviewCurrent, saveManualTranslation, translationReviewQueue, hasNoteContent, segmentNoteCount, BACKUP_REVIEW_BYTES, SUBTITLE_IMPORT_BYTES, vttPayload, libraryHits, librarySnippet, hasProjectAnnotations, projectAnnotationCount, attachProjectTranscript, libraryMatches, documentDuration, sortedLibrary, AUDIO_NOTE_BUDGET, audioNoteCharacters, isAudioProject, audioProjectIdentity, podcastMediaIdentity, SUMMARY_QUESTION, summaryReadiness, podcastURL, podcastSource, cleanGlossary, relevantGlossary, translationQualityMessage, retainAnswers, summaryFreshness, latestSummary, summaryMarkdown, aiReadingMarkdown, parseReadingTime, createPlaybackIndex, segmentAtTime, transcriptText, subtitleExport, planLibraryBackup, mergeLibraryBackup, time, source, media, validate, parse, parseWithDiagnostics, matchesSegment, notebookSegments, notebookMarkdown, translationCurrent, sameCueSnapshot, offlineTranslationBatches, subscriptionPlan, cleanContexts, answerFreshness };
+	const api = { ANSWER_INPUT_CHARACTERS, answerInputCharacters, answerInputLimitReason, parsePastedSubtitles, subtitleEncodings, decodeSubtitleBytes, translationSelectionModels, pairedExactExcerptSnapshot, exactExcerptTranslation, exactExcerptTranslationParts, normalizeReadingChapters, readingChapters, createReadingChapter, updateReadingChapter, readingChaptersWith, isReadingCollection, normalizeReadingCollection, createReadingCollection, collectionItemFromCapture, readingCollectionItemKey, readingCollectionItemState, readingCollectionMarkdown, createLibraryBackupSelection, librarySavedHitCurrent, libraryTranslationHitCurrent, exactExcerptNote, exactExcerptSnapshot, exactExcerptParts, exactExcerptSource, exactExcerptCount, exactExcerptDuplicate, exactExcerptFreshness, exactExcerptFreshnessBatch, exactExcerptState, exactExcerptStateBatch, createReadingViews, createLibrarySearch, createLibraryNotebookSearch, libraryCaptureSteps, libraryCaptureCurrent, libraryCaptures, libraryNotebookMarkdown, mediaTiming, mediaTimingOffset, localMediaSource, searchDocument, invalidateSearch, manualReviewSnapshot, manualReviewCurrent, saveManualTranslation, translationReviewQueue, hasNoteContent, SUBTITLE_IMPORT_BYTES, vttPayload, libraryHits, librarySnippet, hasProjectAnnotations, projectAnnotationCount, attachProjectTranscript, documentDuration, sortedLibrary, AUDIO_NOTE_BUDGET, audioNoteCharacters, isAudioProject, audioProjectIdentity, summaryReadiness, podcastURL, podcastSource, cleanGlossary, relevantGlossary, translationQualityMessage, retainAnswers, summaryFreshness, latestSummary, summaryMarkdown, aiReadingMarkdown, createPlaybackIndex, transcriptText, subtitleExport, planLibraryBackup, time, source, media, validate, parse, parseWithDiagnostics, notebookSegments, notebookMarkdown, translationCurrent, sameCueSnapshot, offlineTranslationBatches, subscriptionPlan, cleanContexts, answerFreshness };
   api.transcriptionContext=transcriptionContext;api.publisherChapters=publisherChapters;
 	if (typeof module !== "undefined" && module.exports) module.exports = api;
 	else root.Coconut = api;

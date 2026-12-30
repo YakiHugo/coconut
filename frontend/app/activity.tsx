@@ -12,7 +12,7 @@ export function ActivityCenter({save,tasks,onTaskHost}:{
     useEffect(()=>{
         const node=dialog.current;
         if(!open){if(node?.open)node.close();return;}
-        node?.showModal();closeButton.current?.focus({preventScroll:true});
+        if(node&&!node.open)node.showModal();closeButton.current?.focus({preventScroll:true});
         const closeOutside=(event:PointerEvent)=>{
             const target=event.target as Node,rect=node?.getBoundingClientRect();
             if(node&&(!node.contains(target)||(target===node&&rect&&(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom))))setOpen(false);

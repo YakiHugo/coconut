@@ -22,9 +22,9 @@ async function setup(options={}, {localImport=false}={}){
  w.localStorage.setItem('coconut-reader-v1',JSON.stringify({documents:[{key:'source',title:'Saved source',language:'en',segments:[{id:'a',start:0,end:2,text:'Original source'}],notes:{}}],active:'source'}));
  for(const source of sources)w.eval(source);const adapter=w.CoconutLibraryStore.createLegacyAdapter({getStorage:()=>w.localStorage,validate:w.Coconut.validate});if(!localImport)w.CoconutStorageProvider={initialize:async()=>({ok:true,adapter,loaded:adapter.load()})};w.eval(script);
  await wait(()=>w.document.querySelector('.app-brand'));
- const button=text=>[...w.document.querySelectorAll('button')].find(node=>node.textContent===text);
- const choose=async(label,value)=>{const select=[...w.document.querySelectorAll('.ai-workspace select')].find(node=>node.parentElement.textContent.startsWith(label));select.value=value;select.dispatchEvent(new w.Event('change',{bubbles:true}));await new Promise(r=>setTimeout(r,0));};
- const open=async()=>{button('继续阅读').click();await wait(()=>button('检查本地 AI 连接'));w.document.querySelector('.react-ai-panel').open=true;button('检查本地 AI 连接').click();await wait(()=>w.document.body.textContent.includes('已连接本地服务'));};
+ const button=text=>[...w.document.querySelectorAll('button')].find(node=>(node.getAttribute('aria-label')||node.textContent)===text);
+ const choose=async(label,value)=>{const choice=[...w.document.querySelectorAll('.ai-workspace .rw-choice')].find(node=>node.querySelector('.rw-choice-label')?.textContent===label);if(choice){choice.querySelector('[role=combobox]').click();await wait(()=>choice.querySelector(`[role=option][data-value="${value}"]`));choice.querySelector(`[role=option][data-value="${value}"]`).click();await new Promise(r=>setTimeout(r,0));return;}const select=[...w.document.querySelectorAll('.ai-workspace select')].find(node=>node.parentElement.textContent.startsWith(label));select.value=value;select.dispatchEvent(new w.Event('change',{bubbles:true}));await new Promise(r=>setTimeout(r,0));};
+ const open=async()=>{button('继续阅读').click();await wait(()=>w.document.querySelector('.react-ai-trigger'));w.document.querySelector('.react-ai-trigger').click();await wait(()=>button('检查本地 AI 连接'));button('检查本地 AI 连接').click();await wait(()=>w.document.body.textContent.includes('已连接本地服务'));};
  const consent=()=>[...w.document.querySelectorAll('.ai-workspace input[type=checkbox]')].find(node=>node.parentElement.textContent.startsWith('我确认'));
  return {w,calls,button,choose,open,consent,origin,close:async()=>{await w.happyDOM.close();await server.shutdown();await rm(dir,{recursive:true,force:true});}};
 }
@@ -35,7 +35,10 @@ test('actual default Node API missing CLI reason reaches mounted React and disab
   await h.choose('任务','summary');h.consent().click();await wait(()=>h.consent().checked);assert.equal(h.button('执行本次任务').disabled,true);
   await h.choose('执行方式','background');h.consent().click();assert.equal(h.button('执行本次任务').disabled,true);assert.equal(status(),language.ai.codex.reason);
   await h.choose('提供商','claude');assert.equal(status(),language.ai.claude.reason);assert.equal(h.consent().checked,false);
-  await h.choose('任务','translation');assert.equal(h.w.document.querySelector('option[value=offline]').disabled,true);
+  await h.choose('任务','translation');
+  const engine=[...h.w.document.querySelectorAll('.ai-workspace .rw-choice')].find(node=>node.querySelector('.rw-choice-label')?.textContent==='翻译方式');
+  if(engine){engine.querySelector('[role=combobox]').click();await wait(()=>engine.querySelector('[role=option][data-value="offline"]'));assert.equal(engine.querySelector('[role=option][data-value="offline"]').getAttribute('aria-disabled'),'true');}
+  else assert.equal(h.w.document.querySelector('option[value=offline]').disabled,true);
   assert.ok(h.calls.every(call=>call.method==='GET'));assert.equal(h.w.localStorage.getItem('coconut-background-summary-v1'),null);
  }finally{await h.close();}
 });

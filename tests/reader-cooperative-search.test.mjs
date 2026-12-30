@@ -35,12 +35,15 @@ test('same key replacement, remove and Undo identities, import, revisions and so
  restored.segments[0].text='unique revised phrase';Coconut.invalidateSearch(restored);result=search.request('unique revised phrase','all','text');queue.drain();assert.equal(result.docs[0],restored);
 });
 
-test('cooperative and synchronous matching agree across phrase boundaries, scopes, filters and sort',()=>{
+test('cooperative and immediate matching agree across phrase boundaries, scopes, filters and sort',()=>{
  const documents=largeLibraryFixture(181);documents[180].segments[0].text='boundary';documents[180].segments[1].text='phrase';documents[180].notes[documents[180].segments[7].id]='needle';documents[180].segments[7].saved_excerpt=true;
- const {queue,search}=controller(documents);
+ const {queue,search}=controller(documents),singleQueue=scheduler();
+ const immediate=Coconut.createLibrarySearch({getDocuments:()=>documents,schedule:singleQueue.schedule,now:()=>0,batchSize:1000,workSize:10000});
  for(const scope of ['title','notes','text'])for(const kind of ['all','annotated','audio','transcript'])for(const order of ['recent','title','duration']){
-  const query=scope==='text'?'boundary phrase':'needle';const job=search.request(query,kind,scope,order);queue.drain();
-  assert.deepEqual(job.docs,Coconut.sortedLibrary(documents,order).filter(doc=>Coconut.libraryMatches(doc,query,kind,scope)));
+  const query=scope==='text'?'boundary phrase':'needle';
+  const job=search.request(query,kind,scope,order);queue.drain();
+  const ref=immediate.request(query,kind,scope,order);singleQueue.drain();
+  assert.deepEqual(job.docs,ref.docs);
  }
 });
 

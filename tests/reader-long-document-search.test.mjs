@@ -91,7 +91,7 @@ test('mid-query invalidation cannot restore an old source cache and metadata-onl
  assert.equal(C.searchDocument(d,'revised marker'),freshCache);assert.deepEqual(old.docs,[]);
  d.notes['cue-5999']='late note';d.segments[5999].saved_excerpt=true;c.edit();
  for(const scope of ['title','notes','text'])for(const kind of ['all','annotated','audio','transcript']){
-  const result=c.search.request('late note',kind,scope);c.drain();assert.deepEqual(result.docs,C.libraryMatches(d,'late note',kind,scope)?[d]:[]);
+  const result=c.search.request('late note',kind,scope);c.drain();assert.deepEqual(result.docs,scope!=='title'&&kind!=='audio'?[d]:[]);
  }
 });
 

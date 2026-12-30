@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {transactionDouble} from './helpers/indexeddb-transaction-double.mjs';
-const require=createRequire(import.meta.url),C=require('../reader/core.js'),Store=require('../reader/library-store.js'),Provider=require('./helpers/historical-browser-provider.cjs');
+const require=createRequire(import.meta.url),C=require('../reader/core.js'),Store=require('../reader/library-store.js');
+const mergeBackup=(current,backup)=>C.planLibraryBackup(current,backup).library;
 const stamp='2026-10-11T00:00:00.000Z',clone=v=>JSON.parse(JSON.stringify(v));
 function source(key='source'){
  const doc={...C.validate({title:'Source '+key,language:'en',source_url:'https://www.youtube.com/watch?v=authored',segments:[{id:'a',start:1,end:3,text:'First exact original',speaker:'Alice',saved_excerpt:true},{id:'b',start:4,end:6,text:'Second original',original_text:'Before correction'}],notes:{a:'Private\r\nthought',b:'Second thought'},project_note:'Project thought',timestamp_bookmarks:[{id:'mark',time:7,note:'Time thought'}]}),key};
@@ -32,12 +32,12 @@ test('no current-source rebinding is fabricated from matching keys, labels or te
  const doc=source(),item=items(doc)[0];assert.deepEqual(C.readingCollectionItemState(item,[doc]),{status:'historical',doc:null,cueId:null});
  assert.deepEqual(C.readingCollectionItemState(item,[]),{status:'missing',doc:null,cueId:null});
  const impostor={...source(),title:'Other version'};assert.equal(C.readingCollectionItemState(item,[impostor]).cueId,null);
- const before=JSON.stringify(item);C.mergeLibraryBackup({documents:[impostor],active:impostor.key},{format:'coconut-library',version:1,documents:[doc,collection(doc)],active:doc.key});assert.equal(JSON.stringify(item),before);
+ const before=JSON.stringify(item);mergeBackup({documents:[impostor],active:impostor.key},{format:'coconut-library',version:1,documents:[doc,collection(doc)],active:doc.key});assert.equal(JSON.stringify(item),before);
 });
 
 test('stale captures cannot be collected and collections cannot recursively become source records',()=>{
  const doc=source(),capture=C.libraryCaptures([doc])[0];doc.notes.a='New edit';assert.throws(()=>C.collectionItemFromCapture(capture,[doc],{id:'stale',createdAt:stamp}),/已更改/);
- const saved=collection();assert.deepEqual(C.libraryCaptures([saved]),[]);assert.equal(C.libraryMatches(saved,'My','all','title'),false);assert.deepEqual(C.libraryHits(saved,'My'),[]);
+ const saved=collection();assert.deepEqual(C.libraryCaptures([saved]),[]);assert.equal(C.createLibrarySearch({getDocuments:()=>[saved]}).request('My','all','title').docs.length,0);assert.deepEqual(C.libraryHits(saved,'My'),[]);
  assert.deepEqual(C.sortedLibrary([saved],'duration'),[]);assert.equal(C.documentDuration(saved),0);assert.equal(C.summaryReadiness(saved).ready,false);assert.throws(()=>C.transcriptText(saved),/成果集/);assert.throws(()=>C.subtitleExport(saved),/成果集/);
 });
 
@@ -49,24 +49,24 @@ test('cooperative shelf and notebook engines exclude typed entries without cance
 
 for(const mode of ['single','mixed'])test(mode+' collection library v1 backup restores, deduplicates and never selects collection as transcript',()=>{
  const doc=source(),saved=collection(doc),documents=mode==='single'?[saved]:[doc,saved],backup={format:'coconut-library',version:1,documents,active:saved.key};
- const once=C.mergeLibraryBackup({documents:[],active:null},clone(backup));assert.equal(once.documents.length,documents.length);assert.equal(once.active,mode==='single'?null:doc.key);
- const again=C.mergeLibraryBackup(once,clone(backup));assert.equal(again.documents.length,documents.length);assert.deepEqual(again.documents.find(C.isReadingCollection).items,saved.items);
+ const once=mergeBackup({documents:[],active:null},clone(backup));assert.equal(once.documents.length,documents.length);assert.equal(once.active,mode==='single'?null:doc.key);
+ const again=mergeBackup(once,clone(backup));assert.equal(again.documents.length,documents.length);assert.deepEqual(again.documents.find(C.isReadingCollection).items,saved.items);
 });
 
 test('conflict copies retain immutable origins and repeated conflict restore is idempotent',()=>{
  const doc=source(),saved=collection(doc),edited={...clone(doc),title:'Current edited source'},changed={...clone(saved),title:'Current edited collection'};
- const backup={format:'coconut-library',version:1,documents:[doc,saved],active:doc.key};const merged=C.mergeLibraryBackup({documents:[edited,changed],active:edited.key},clone(backup));assert.equal(merged.documents.length,4);
+ const backup={format:'coconut-library',version:1,documents:[doc,saved],active:doc.key};const merged=mergeBackup({documents:[edited,changed],active:edited.key},clone(backup));assert.equal(merged.documents.length,4);
  const restored=merged.documents.find(d=>d.key==='collection-restored-1');assert.deepEqual(restored.items,saved.items);assert.equal(restored.items[0].origin.documentKey,doc.key);assert.equal(C.readingCollectionItemState(restored.items[0],merged.documents).doc,null);
- assert.equal(C.mergeLibraryBackup(merged,clone(backup)).documents.length,4);
+ assert.equal(mergeBackup(merged,clone(backup)).documents.length,4);
 });
 
 test('selected backup includes standalone collection and no implicitly attached source/private records',()=>{
- const doc=source(),saved=collection(doc),selection=C.createLibraryBackupSelection(),docs=[doc,saved];selection.toggle(saved,true,docs);const backup=selection.backup(docs,doc.key);assert.deepEqual(backup.documents,[saved]);const restored=C.mergeLibraryBackup({documents:[],active:null},clone(backup));assert.equal(restored.active,null);assert.equal(restored.documents[0].items.length,5);assert.match(C.readingCollectionMarkdown(restored.documents[0],restored.documents),/本书架未找到/);
+ const doc=source(),saved=collection(doc),selection=C.createLibraryBackupSelection(),docs=[doc,saved];selection.toggle(saved,true,docs);const backup=selection.backup(docs,doc.key);assert.deepEqual(backup.documents,[saved]);const restored=mergeBackup({documents:[],active:null},clone(backup));assert.equal(restored.active,null);assert.equal(restored.documents[0].items.length,5);assert.match(C.readingCollectionMarkdown(restored.documents[0],restored.documents),/本书架未找到/);
 });
 
 test('source deletion and exact record removal cannot erase a collection, JSON remains byte-faithful',()=>{
  const doc=source(),saved=collection(doc),before=JSON.stringify(saved.items);delete doc.exact_excerpts;delete doc.exact_excerpt_notes;doc.segments=[];assert.equal(JSON.stringify(C.validate(saved).items),before);
- const restored=C.mergeLibraryBackup({documents:[],active:null},{format:'coconut-library',version:1,documents:[saved]});assert.equal(JSON.stringify(restored.documents[0].items),before);
+ const restored=mergeBackup({documents:[],active:null},{format:'coconut-library',version:1,documents:[saved]});assert.equal(JSON.stringify(restored.documents[0].items),before);
 });
 
 for(const alter of [d=>{d.collection_version=2;},d=>{d.items[0].snapshot.text=7;},d=>{d.items[2].snapshot.exact_excerpt.text='fake';},d=>{d.items.push(d.items[0]);},d=>{d.items[0].origin.type='collection';},d=>{d.segments=[{id:'fake',text:'fake',start:0,end:1}];},d=>{d.title=' ';},d=>{d.items[0].extra='future';},d=>{d.items[0].snapshot.source_url='https://other.example';}])test('invalid typed collection rejects whole document instead of dropping fields: '+alter.toString(),()=>{
@@ -81,13 +81,6 @@ test('legacy writer persists collection payload atomically and receipt failure c
 
 test('older legacy reader fails closed on collection library and cannot overwrite original payload',async()=>{
  const raw=JSON.stringify({documents:[source(),collection()]}),storage=memory(raw),adapter=Store.createLegacyAdapter({getStorage:()=>storage,validate:oldShapeValidator});assert.equal(adapter.load().ok,false);const result=await adapter.write(adapter.prepare([]));assert.equal(result.ok,false);assert.equal(storage.getItem(Store.KEY),raw);assert.equal(storage.writes.length,0);
-});
-
-test('IDB provider migrates mixed collection library losslessly; old validator startup fails without replacing contents',async()=>{
- const raw=JSON.stringify({documents:[source(),collection()]}),storage=memory(raw),engine=transactionDouble(),opts={indexedDB:engine.indexedDB,name:'collections',getStorage:()=>storage,validate:C.validate,legacyModule:Store,documentModule:require('../reader/indexeddb-document-adapter.js')};
- const result=await Provider.initialize(opts);assert.equal(result.ok,true);assert.equal(result.backend,'indexeddb');assert.deepEqual(result.loaded.documents.map(d=>d.items||null),[null,collection().items]);result.adapter.close();
- const legacyBefore=storage.getItem(Store.KEY),old=await Provider.initialize({...opts,validate:oldShapeValidator});assert.equal(old.ok,false);assert.equal(storage.getItem(Store.KEY),legacyBefore);
- const reopened=await Provider.initialize(opts);assert.equal(reopened.ok,true);assert.equal(reopened.loaded.documents.length,2);assert.deepEqual(reopened.loaded.documents.find(C.isReadingCollection).items,collection().items);reopened.adapter.close();
 });
 
 test('audio-only project thoughts and timestamp notes remain personal evidence without fabricated source text',()=>{

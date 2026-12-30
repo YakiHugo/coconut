@@ -27,7 +27,9 @@ export function BilingualCapture({ doc, selection, disabled, save, onClose }: {
 }) {
     const core = (window as unknown as {
         Coconut: Core;
-    }).Coconut, cues = selection.cueIds.map(id => doc.segments.find(c => c.id === id)!);
+    }).Coconut;
+    const found = selection.cueIds.map(id => doc.segments.find(c => c.id === id));
+    const cues = found.every((cue): cue is ReaderDocument['segments'][number] => Boolean(cue)) ? found : [];
     const available = useMemo(() => [...new Set(cues.flatMap(cue=>Object.keys(cue.translations||{})))].map(language=>({language,models:core.translationSelectionModels(doc,cues,language)})).filter(value=>value.models.length), [core,doc,selection]);
     const [language, setLanguage] = useState(doc.translation_view || '');
     const models = (available.find(value=>value.language===language)||available[0])?.models||[];

@@ -9,13 +9,13 @@ const source=()=>({title:'Global voices',provenance:{audio_pipeline:'audio-pipel
  {id:'b',start:7201,end:7203,text:'再次出现',speaker:'说话人 1',speaker_id:'speaker-0001',speaker_status:'automatic_unreviewed',chunk_index:12}
 ]});
 
-test('global IDs, independent display names and word clocks survive correction and JSON restore',()=>{
+test('global IDs, independent display names and word clocks survive JSON restore',()=>{
  let doc=C.validate(source());
- const plan=C.createSpeakerCorrectionPreview(doc,{cueId:'a',scope:'speaker',action:'rename',speaker:'主持人'});
- C.applySpeakerCorrectionPreview(doc,plan);
+ doc.segments.forEach(s=>{s.speaker='主持人';s.original_speaker='说话人 1';});
  doc=C.parse(JSON.stringify(doc),'backup.json');
  assert.deepEqual(doc.segments.map(s=>s.speaker_id),['speaker-0001','speaker-0001']);
  assert.deepEqual(doc.segments.map(s=>s.speaker),['主持人','主持人']);
+ assert.deepEqual(doc.segments.map(s=>s.original_speaker),['说话人 1','说话人 1']);
  assert.deepEqual(doc.segments[0].words,source().segments[0].words);
  assert.equal(doc.segments[0].provider_speaker,'1:speaker_9');
  assert.equal(doc.provenance.audio_pipeline,'audio-pipeline-v1');
@@ -39,21 +39,6 @@ test('native segment timing and scoped speakers survive JSON import without inve
  assert.equal(Object.hasOwn(cue,'words'),false);
  for(const scope of ['segment','global',null,1]){const bad=structuredClone(raw);bad.segments[0].speaker_scope=scope;assert.throws(()=>C.validate(bad),/作用域/);}
  const single=structuredClone(raw);single.segments[0].speaker_scope='recording';assert.equal(C.validate(single).segments[0].speaker_scope,'recording');
-});
-
-test('renaming a native chunk speaker cannot cross chunks even if their display labels coincide',()=>{
- const raw={title:'Scoped speakers',segments:[
-  {id:'a',start:0,end:1,text:'第一块开场',speaker:'S01',speaker_id:'speaker-0001',speaker_scope:'chunk',chunk_index:0},
-  {id:'b',start:1,end:2,text:'第一块继续',speaker:'S01',speaker_id:'speaker-0001',speaker_scope:'chunk',chunk_index:0},
-  {id:'c',start:1800,end:1801,text:'另一块的编号',speaker:'S01',speaker_id:'speaker-0002',speaker_scope:'chunk',chunk_index:1}
- ]};
- const doc=C.validate(raw),plan=C.createSpeakerCorrectionPreview(doc,{cueId:'a',scope:'speaker',action:'rename',speaker:'主持人'});
- assert.equal(plan.total,2);C.applySpeakerCorrectionPreview(doc,plan);
- assert.deepEqual(doc.segments.map(c=>c.speaker),['主持人','主持人','S01']);
- assert.deepEqual(doc.segments.map(c=>c.speaker_id),raw.segments.map(c=>c.speaker_id));
- assert.deepEqual(doc.segments.map(c=>[c.start,c.end,c.speaker_scope]),raw.segments.map(c=>[c.start,c.end,c.speaker_scope]));
- const fresh=C.validate(raw),stale=C.createSpeakerCorrectionPreview(fresh,{cueId:'a',scope:'cue',action:'rename',speaker:'嘉宾'});
- fresh.segments[0].speaker_scope='recording';assert.throws(()=>C.applySpeakerCorrectionPreview(fresh,stale),/已变化/);
 });
 
 test('real Python seam recovery survives sentence splitting, acoustic assignment and JSON import',async()=>{

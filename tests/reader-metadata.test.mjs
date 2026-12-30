@@ -7,6 +7,8 @@ import C from '../reader/core.js';
 
 import {blankNote, writtenNote, readingMetadataFixture, audioMetadataFixture} from './helpers/reading-metadata-fixture.mjs';
 
+const matches = (doc, query, kind = 'all', scope = 'title') => C.createLibrarySearch({getDocuments: () => [doc]}).request(query, kind, scope).docs.includes(doc);
+
 test('duration uses the latest end, never sums overlaps or rewrites source ordering and times', () => {
  const doc = C.validate(readingMetadataFixture()), before = JSON.stringify(doc);
  assert.equal(C.documentDuration(doc), 125.75);
@@ -31,10 +33,9 @@ test('one non-mutating presence rule handles Unicode whitespace and preserves me
  for (const value of [writtenNote, '0', '\u200b', '\u200d', '\u0301', '👩‍💻']) assert.equal(C.hasNoteContent(value), true);
  const doc = C.validate(readingMetadataFixture()), before = JSON.stringify(doc);
  doc.notes.orphan = 'Not attached to a source cue';
- assert.equal(C.segmentNoteCount(doc), 1);
- assert.deepEqual(doc.segments.filter(s => C.matchesSegment(s, doc, '', true)).map(s => s.id), ['noted']);
+ assert.deepEqual(doc.segments.filter(s => C.hasNoteContent(doc.notes?.[s.id])).map(s => s.id), ['noted']);
  assert.deepEqual(C.notebookSegments(doc).map(s => s.id), ['noted', 'excerpt']);
- assert.equal(C.libraryMatches(doc, 'Not attached', 'all', 'notes'), false);
+ assert.equal(matches(doc, 'Not attached', 'all', 'notes'), false);
  assert.deepEqual(C.libraryHits(doc, '\u0085', 'notes'), [], 'Whitespace-only notes do not produce search previews');
  assert.deepEqual(C.libraryHits(doc, 'Not attached', 'notes'), [], 'Orphan notes do not become search previews');
  delete doc.notes.orphan;
@@ -51,9 +52,8 @@ test('one non-mutating presence rule handles Unicode whitespace and preserves me
 
 test('project notes and untitled timestamp bookmarks stay distinct annotation items in audio and attached transcripts', () => {
  const audio = C.validate(audioMetadataFixture());
- assert.equal(C.segmentNoteCount(audio), 0);
  assert.equal(C.projectAnnotationCount(audio), 2);
- assert.equal(C.libraryMatches(audio, '', 'annotated'), true);
+ assert.equal(matches(audio, '', 'annotated'), true);
  const markdown = C.notebookMarkdown(audio);
  assert.equal((markdown.match(/时间书签（未填写笔记）/g) || []).length, 1);
  assert.doesNotMatch(markdown, /## 项目笔记/);
@@ -62,7 +62,6 @@ test('project notes and untitled timestamp bookmarks stay distinct annotation it
  assert.equal(C.projectAnnotationCount(audio), 3);
  assert.match(C.notebookMarkdown(audio), /## 项目笔记/);
  const attached = C.attachProjectTranscript(audio, readingMetadataFixture());
- assert.equal(C.segmentNoteCount(attached), 1);
  assert.equal(C.projectAnnotationCount(attached), 3);
  const combined = C.notebookMarkdown(attached);
  assert.match(combined, /2 个片段/);
@@ -71,6 +70,6 @@ test('project notes and untitled timestamp bookmarks stay distinct annotation it
  assert.equal(attached.project_note, writtenNote);
  assert.equal(attached.timestamp_bookmarks[0].note, blankNote);
  const unannotated = C.validate({...readingMetadataFixture(), segments: readingMetadataFixture().segments.map(({saved_excerpt, ...cue}) => cue), notes: {wide: blankNote}});
- assert.equal(C.libraryMatches(unannotated, '', 'annotated'), false);
+ assert.equal(matches(unannotated, '', 'annotated'), false);
  assert.equal(C.notebookSegments(unannotated).length, 0);
 });

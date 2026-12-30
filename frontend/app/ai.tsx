@@ -19,7 +19,7 @@ export function AiPanel({ store, selection, openRequest, onNavigate, selectionRe
     const navigation=useRef(onNavigate);navigation.current=onNavigate;
     const [open,setOpen]=useState(false),[confirmSummary,setConfirmSummary]=useState(false);
     const [focusRequest,setFocusRequest]=useState<'workspace'|'tasks'|null>(null);
-    const panel=useRef<HTMLDetailsElement|null>(null),handledSelection=useRef(0),handledSummary=useRef(0);
+    const panel=useRef<HTMLElement|null>(null),trigger=useRef<HTMLButtonElement|null>(null),handledSelection=useRef(0),handledSummary=useRef(0);
     const [controller] = useState(() => {
         const runtime = window as any;
         return createAiController({ core: runtime.Coconut, summary: runtime.CoconutSummary, tasks: runtime.CoconutTasks, document: () => store.getDocument(), documents: () => [...store.getSnapshot().documents], getRevision: store.getRevision,
@@ -62,10 +62,10 @@ export function AiPanel({ store, selection, openRequest, onNavigate, selectionRe
     },[selectionRequest,selection,document,revision,controller]);
     useEffect(()=>{
         if(!open||!focusRequest)return;
-        // Let the native details content become visible after the source toolbar
-        // retires; focusing during that commit can leave keyboard focus on body.
+        // Let the AI panel become visible after the source toolbar retires;
+        // focusing during that commit can leave keyboard focus on body.
         const frame=window.requestAnimationFrame(()=>{
-            if(!panel.current?.open)return;
+            if(!panel.current?.hasAttribute('data-open'))return;
             const target=panel.current.querySelector<HTMLElement>(focusRequest==='tasks'?'.ai-background-tasks h3':'.ai-workspace h2');
             const anchor=focusRequest==='tasks'?target:panel.current;
             anchor?.scrollIntoView?.({block:'start'});
@@ -74,6 +74,10 @@ export function AiPanel({ store, selection, openRequest, onNavigate, selectionRe
         });
         return()=>window.cancelAnimationFrame(frame);
     },[open,focusRequest]);
+    const togglePanel=(next:boolean)=>{
+        setOpen(next);
+        if(!next){controller.commands.stop();controller.clearTransientError();}
+    };
     const watching = snapshot.connected && snapshot.tasks.some(task => task.unknown || ['queued', 'running', 'cancel_requested'].includes(task.status));
     useEffect(() => { if (!watching)
         return; let active = true, timer: ReturnType<typeof setTimeout>; const poll = async () => { await controller.commands.refreshTasks(); if (active)
@@ -81,10 +85,15 @@ export function AiPanel({ store, selection, openRequest, onNavigate, selectionRe
     return <>
         {confirmSummary&&<SummaryConfirmation snapshot={snapshot} commands={controller.commands} onClose={closeConfirmation}
             onShowTasks={()=>{closeConfirmation();setOpen(true);setFocusRequest('tasks');}}/>}
-        <details ref={panel} className="react-ai-panel" open={open} onToggle={event=>{setOpen(event.currentTarget.open);if(!event.currentTarget.open){controller.commands.stop();controller.clearTransientError();}}}>
-            <summary>AI 与译文核对</summary>
-            {selectionRequest?.selection.documentKey===document?.key&&onReturnToReading&&<button type="button" onClick={()=>{controller.commands.stop();setOpen(false);onReturnToReading();}}>{snapshot.busy?'停止并返回所选原文':'返回所选原文'}</button>}
-            <AiWorkspace snapshot={snapshot} commands={controller.commands}/>
-        </details>
+        <section ref={panel} className="react-ai-panel" data-open={open||undefined} aria-label="AI 与译文核对">
+            <div className="react-ai-panel-header">
+                <button ref={trigger} type="button" className="react-ai-trigger" aria-expanded={open} onClick={()=>togglePanel(!open)}>AI 与译文核对</button>
+                {open&&<button type="button" className="react-ai-close" onClick={()=>{togglePanel(false);trigger.current?.focus();}}>关闭 AI 面板</button>}
+            </div>
+            {open&&<>
+                {selectionRequest?.selection.documentKey===document?.key&&onReturnToReading&&<button type="button" onClick={()=>{togglePanel(false);onReturnToReading();}}>{snapshot.busy?'停止并返回所选原文':'返回所选原文'}</button>}
+                <AiWorkspace snapshot={snapshot} commands={controller.commands}/>
+            </>}
+        </section>
     </>;
 }

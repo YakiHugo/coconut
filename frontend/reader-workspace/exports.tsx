@@ -32,7 +32,8 @@ export function ReaderExports({ doc, hasDrafts, displayText=(text:string)=>text 
         if (!artifact)
             return;
         link.current?.click();
-        return () => { const url = artifact.url; window.setTimeout(() => URL.revokeObjectURL(url), 60000); };
+        const url = artifact.url;
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
     }, [artifact]);
     useEffect(() => {setBilingual(false);setLanguage(doc.translation_view||'');}, [doc.key, doc.translation_view]);
     const selectedLanguage=languages.includes(language)?language:languages[0]||'';

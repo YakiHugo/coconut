@@ -14,7 +14,13 @@ export function NativeShell({store,onSettingsChange}:{store:AppStore;onSettingsC
   const target=window.document.querySelector<HTMLInputElement|HTMLButtonElement>('.react-app [data-native-command="'+command+'"]');
   if(!target||target.disabled||target.matches(':disabled')||target.closest('[inert]'))return false;
   if(command==='find-transcript'){if(target instanceof HTMLButtonElement)flushSync(()=>target.click());const search=window.document.querySelector<HTMLInputElement>('.reader-workspace input[type=search]');if(!search||search.closest('[hidden],[inert]'))return false;search.focus();search.select();return window.document.activeElement===search;}
-  if(command!=='backup-library')for(const details of [...window.document.querySelectorAll<HTMLDetailsElement>('.react-app details')].filter(node=>node.contains(target)&&!node.open))details.querySelector<HTMLElement>('summary')?.click();
+  if(command==='import-transcript'){
+   const trigger=window.document.querySelector<HTMLButtonElement>('.app-settings-trigger');
+   if(trigger&&trigger.getAttribute('aria-expanded')!=='true')flushSync(()=>trigger.click());
+   const section=target.closest<HTMLElement>('.subtitle-recovery');
+   section?.scrollIntoView?.({block:'nearest'});
+   target.focus?.({preventScroll:true});
+  }
   target.click();return command==='open-local-media'||command==='import-transcript'?store.closeSnapshot().nonContentReasons.length>0:true;
  }},!!bridge);
  return bridge?<NativeUpdates bridge={bridge}/>:null;

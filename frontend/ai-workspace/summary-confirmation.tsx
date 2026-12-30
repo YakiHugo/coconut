@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useId,useState} from 'react';
 import {ReaderDialog} from '../reader-workspace/controls';
 import type {AiCommands, AiSnapshot} from './contracts';
 
@@ -8,7 +8,7 @@ export function SummaryConfirmation({snapshot:s, commands, onClose, onShowTasks}
     onClose: () => void;
     onShowTasks: () => void;
 }) {
-    const [submitted,setSubmitted]=useState(false);
+    const id=useId(),[submitted,setSubmitted]=useState(false);
     const background=s.execution==='background';
     const ready=s.connected&&s.readiness.ready&&!s.unsavedContent&&!s.busy&&s.purpose==='summary';
     const configure=(patch:Parameters<AiCommands['configure']>[0])=>{
@@ -20,16 +20,16 @@ export function SummaryConfirmation({snapshot:s, commands, onClose, onShowTasks}
             <div className="summary-settings">
                 <fieldset disabled={s.busy}>
                     <legend>提供商</legend>
-                    <label><input type="radio" name="summary-provider" checked={s.provider==='codex'} onChange={()=>configure({provider:'codex'})}/>Codex CLI</label>
-                    <label><input type="radio" name="summary-provider" checked={s.provider==='claude'} onChange={()=>configure({provider:'claude'})}/>Claude CLI</label>
+                    <label><input type="radio" name={`summary-provider-${id}`} checked={s.provider==='codex'} onChange={()=>configure({provider:'codex'})}/>Codex CLI</label>
+                    <label><input type="radio" name={`summary-provider-${id}`} checked={s.provider==='claude'} onChange={()=>configure({provider:'claude'})}/>Claude CLI</label>
                 </fieldset>
                 <label className="summary-model">模型
                     <input type="text" value={s.model} disabled={s.busy} placeholder="留空使用 CLI 默认模型" onChange={event=>configure({model:event.target.value})}/>
                 </label>
                 <fieldset disabled={s.busy}>
                     <legend>执行方式</legend>
-                    <label><input type="radio" name="summary-execution" checked={!background} onChange={()=>configure({execution:'foreground'})}/>保持此页打开，逐批保存</label>
-                    <label><input type="radio" name="summary-execution" checked={background} onChange={()=>configure({execution:'background'})}/>本机后台执行，关闭页面后继续</label>
+                    <label><input type="radio" name={`summary-execution-${id}`} checked={!background} onChange={()=>configure({execution:'foreground'})}/>保持此页打开，逐批保存</label>
+                    <label><input type="radio" name={`summary-execution-${id}`} checked={background} onChange={()=>configure({execution:'background'})}/>本机后台执行，关闭页面后继续</label>
                 </fieldset>
             </div>
             <div className="summary-readiness">

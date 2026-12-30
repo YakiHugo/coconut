@@ -41,7 +41,7 @@ function ApplicationContent({store,storageSettings}: {store:AppStore;storageSett
     const notify = useToast();
     const preferences=useReadingPreferences();
     const [summaryRequest,setSummaryRequest]=useState<{id:number;documentKey:string;revision:number}|null>(null);
-    const state = useSyncExternalStore(store.subscribe, store.getSnapshot), [query, setQuery] = useState(''), [selection, setSelection] = useState<AiSelection | null>(null), [navigationRequest,setNavigationRequest]=useState<ReaderNavigationRequest|null>(null);
+    const state = useSyncExternalStore(store.subscribe, store.getSnapshot), [selection, setSelection] = useState<AiSelection | null>(null), [navigationRequest,setNavigationRequest]=useState<ReaderNavigationRequest|null>(null);
     const navigationId=useRef(0);
     const [selectionRequest,setSelectionRequest]=useState<SelectionAiRequest|null>(null),[aiReturnRequest,setAiReturnRequest]=useState<{id:number;documentKey:string}|undefined>();
     const [readingViews]=useState(()=>(window as any).Coconut.createReadingViews({getSessionStorage:()=>sessionStorage,getStorage:()=>localStorage}));
