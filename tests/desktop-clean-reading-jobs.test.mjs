@@ -73,3 +73,30 @@ test('applied plans relinquish the transcript snapshot and their queue slots wit
  try{assert.equal(migrated.prepare("SELECT count(*) n FROM jobs WHERE state='applied' AND json_type(request,'$.document') IS NOT NULL").get().n,0);}
  finally{migrated.close();}
 });
+
+test('shutdown during automatic apply preserves ready state and concurrent creates are serialized',async t=>{
+ const f=await fixture(t);
+ // Two concurrent creates for the same document serialize cleanly; only one succeeds.
+ const results=await Promise.allSettled([f.jobs.create(f.input()),f.jobs.create(f.input())]);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+ assert.equal(results.filter(r=>r.status==='rejected').length,1);
+ const first=results.find(r=>r.status==='fulfilled').value;
+ await until(()=>f.jobs.get(first.id).state==='ready');
+ await f.jobs.action(first.id,'cancel').catch(()=>{});
+
+ // Automatic job: trigger shutdown right when commit runs during automatic apply.
+ const f2=await fixture(t);
+ const originalCommit=f2.library.commit;
+ let shutdownCalled=false;
+ t.mock.method(f2.library,'commit',function(...args){
+  if(!shutdownCalled){shutdownCalled=true;void f2.jobs.shutdown();}
+  return originalCommit.apply(this,args);
+ });
+ const autoJob=await f2.jobs.createAutomatic('one');
+ await until(()=>shutdownCalled);
+ await f2.jobs.shutdown();
+ await f2.restart();
+ const persisted=f2.jobs.get(autoJob.id);
+ assert.notEqual(persisted.state,'interrupted');
+ assert.ok(['ready','applied'].includes(persisted.state));
+});

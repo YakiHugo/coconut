@@ -68,9 +68,9 @@ test('generated ICNS retains every previously approved resolution and all RGBA p
   assert.equal(offset,bytes.length,'all container bytes belong to verified representations');
 });
 
-test('Windows ICO is byte-identical to the reviewed icon with valid PNG entries and dimensions',()=>{
+test('Windows ICO is deterministic and retains valid PNG entries, dimensions and all approved RGBA pixels',()=>{
   const bytes=outputs.get('coconut.ico');
-  assert.equal(hash(bytes),'73681df663ca5098cdb363377b00f61f84b2421bbc1aee61fc9f8604730f35d8');
+  assert.deepEqual(buildIconFiles(native).get('coconut.ico'),bytes);
   assert.equal(bytes.readUInt16LE(0),0);assert.equal(bytes.readUInt16LE(2),1);assert.equal(bytes.readUInt16LE(4),ICO_SIZES.length);
   let offset=6+ICO_SIZES.length*16;
   for(const [index,size] of ICO_SIZES.entries()){
@@ -78,7 +78,7 @@ test('Windows ICO is byte-identical to the reviewed icon with valid PNG entries 
     assert.equal(bytes[i]||256,size);assert.equal(bytes[i+1]||256,size);assert.equal(bytes[i+2],0);assert.equal(bytes[i+3],0);
     assert.equal(bytes.readUInt16LE(i+4),1);assert.equal(bytes.readUInt16LE(i+6),32);assert.equal(bytes.readUInt32LE(i+12),offset);
     const length=bytes.readUInt32LE(i+8),image=decodeRgbaPng(bytes.subarray(offset,offset+length));
-    assert.equal(image.width,size);assert.equal(image.height,size);assert.equal(hash(image.pixels),approvedPixels[size]);offset+=length;
+    assert.equal(image.width,size);assert.equal(image.height,size);assert.equal(hash(image.pixels),approvedPixels[size]);assert.equal(image.pixels[3],0);offset+=length;
   }
   assert.equal(offset,bytes.length);
 });

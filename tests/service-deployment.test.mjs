@@ -118,3 +118,47 @@ test('source execution follows authenticated owner permission rather than browse
  const response=await new Promise((resolve,reject)=>{const req=http.request({host:'127.0.0.1',port:server.address().port,path:'/api/v1/ingestions',method:'POST',headers:{Host:new URL(publicOrigin).host,Origin:publicOrigin,...authority.discoveryHeaders(),'Content-Type':'application/json'}},res=>{let body='';res.on('data',b=>body+=b);res.on('end',()=>resolve({status:res.statusCode,data:JSON.parse(body)}));});req.on('error',reject);req.end(JSON.stringify({protocolVersion:1,source:{kind:'url',url:'https://www.youtube.com/watch?v=BaW_jenozKc'}}));});
  assert.equal(response.status,200);assert.equal(response.data.ingestion.state,'ready');assert.equal(calls,1);
 });
+
+test('logout revokes the session cookie server-side and re-login in the same second issues a fresh valid session',async t=>{
+ const {request,login}=await setup(t,{COCONUT_HOST:'0.0.0.0',COCONUT_PUBLIC_ORIGIN:publicOrigin,COCONUT_OWNER_TOKEN:token});
+ const cookie=await login();
+ assert.equal((await request('/api/health',{headers:{Cookie:cookie,Origin:publicOrigin}})).status,200);
+ const logout=await request('/auth/logout',{method:'POST',headers:{Cookie:cookie,Origin:publicOrigin}});
+ assert.equal(logout.status,303);
+ // Replaying the revoked cookie must fail server-side even before expiry.
+ assert.equal((await request('/api/health',{headers:{Cookie:cookie,Origin:publicOrigin}})).status,401);
+ // Logging back in immediately in the same second must succeed with a distinct cookie.
+ const fresh=await login();
+ assert.notEqual(fresh,cookie);
+ assert.equal((await request('/api/health',{headers:{Cookie:fresh,Origin:publicOrigin}})).status,200);
+});
+
+test('login rate limiter anchors full 60s lockout to the 20th failure and bounds concurrent guesses',async()=>{
+ const {Readable}=await import('node:stream');
+ let time=1800000000000;
+ const authority=createOwnerAccess({origin:publicOrigin,token,now:()=>time});
+ const sendLogin=(body,delay=false)=>{
+  const req=Readable.from(delay?(async function*(){await new Promise(r=>setImmediate(r));yield Buffer.from(body);})():[Buffer.from(body)]);
+  req.method='POST';req.url='/auth/login';
+  req.headers={host:new URL(publicOrigin).host,origin:publicOrigin,'content-type':'application/x-www-form-urlencoded'};
+  req.rawHeaders=[];
+  let status,headers={};
+  const res={setHeader(k,v){headers[k.toLowerCase()]=v;},writeHead(s,h={}){status=s;for(const [k,v] of Object.entries(h))headers[k.toLowerCase()]=v;},end(){}};
+  return authority.handle(req,res).then(()=>({status,headers}));
+ };
+ // First failure at t=0, then 19 more failures at t=59000 -> lockout must last until t=119000 (full 60s).
+ assert.equal((await sendLogin('token=wrong')).status,401);
+ time+=59000;
+ for(let i=0;i<19;i++)assert.equal((await sendLogin('token=wrong')).status,401);
+ time+=2000; // t=61000: previously reset after 60s from first failure!
+ const locked=await sendLogin('token=wrong');
+ assert.equal(locked.status,429);
+ assert.equal(locked.headers['retry-after'],'58');
+ time+=58000; // t=119000: lockout expires.
+ assert.equal((await sendLogin(new URLSearchParams({token}).toString())).status,303);
+
+ // Concurrent guesses must not exceed 20 in-flight attempts.
+ const burst=await Promise.all(Array.from({length:30},()=>sendLogin('token=wrong',true)));
+ assert.equal(burst.filter(r=>r.status===401).length,20);
+ assert.equal(burst.filter(r=>r.status===429).length,10);
+});

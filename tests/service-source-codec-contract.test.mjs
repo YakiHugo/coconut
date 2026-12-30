@@ -52,11 +52,10 @@ class AuthoredBackend:
     def release(self, stage):
         pass
 
-    def recognize_text(self, window, duration, key, directory):
+    def recognize_text(self, waveform, duration, key, directory, *, speech, check):
         def recognize():
-            frames = audio_pipeline._wav_frames(window)
-            assert frames == round(duration * 16000)
-            assert audio_pipeline.aligner_audio(window, 0, frames).any()
+            check()
+            assert len(waveform) == round(duration * 16000) and waveform.any()
             record('recognize', key)
             return {'segments': [dict(start=10., end=11., text='Fixture ' + key[:8] + '.')]}
         return transcription.checkpoint(directory / ('recognition-' + key + '.json'), recognize)
@@ -196,7 +195,6 @@ async function fixture(t,codec,{block=false}={}){
   assert.equal(pcm.readUInt16LE(34),16);
   assert.equal((pcm.length-44)/32000,raw.media_duration);
   assert.equal(await fileInfo(local),undefined);
-  assert.equal(await fileInfo(path.join(work,'stages','window.wav')),undefined);
   assert.equal((await stat(shared)).nlink,1);
   t.diagnostic(codec+' '+bytes.length+' bytes, '+raw.media_duration+'s, '+recognized.length+' chunks, one decode');
  }

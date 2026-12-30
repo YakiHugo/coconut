@@ -14,6 +14,11 @@ test('Finder configuration shares standalone profile without inheriting listener
  assert.deepEqual(config.asrProfile,serviceConfig(env).asrProfile);assert.equal(config.asrPython,env.COCONUT_ASR_PYTHON);
  assert.equal(config.host,undefined);assert.equal(config.ownerToken,undefined);
  const overridden=await desktopTranscriptionSettings({userDataDirectory:data,env:{COCONUT_ASR_PYTHON:'/another/python'}});assert.equal(overridden.asrPython,'/another/python');
+ await writeFile(path.join(data,'transcription.json'),JSON.stringify({...env,COCONUT_VAD_MODEL:'/models/silero_vad.onnx'}));
+ const withVad=await desktopTranscriptionSettings({userDataDirectory:data,env:{}});
+ assert.equal(withVad.asrProfile.vad_model,'/models/silero_vad.onnx');
+ const overriddenVad=await desktopTranscriptionSettings({userDataDirectory:data,env:{COCONUT_VAD_MODEL:'/models/override_vad.onnx'}});
+ assert.equal(overriddenVad.asrProfile.vad_model,'/models/override_vad.onnx');
 });
 test('missing Python never prevents desktop source storage and restart',async t=>{
  const data=await directory(t),options={userDataDirectory:data,env:{},port:0,libraryDirectory:path.join(data,'library'),taskDirectory:path.join(data,'tasks')};

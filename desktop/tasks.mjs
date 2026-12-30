@@ -59,8 +59,8 @@ export async function createTaskStore({directory,providers,readerDirectory=path.
  const engine=kind=>kind==='interview'?require(path.join(readerDirectory,'interview.js')):Summary;
  const keepNotes=(kind,plan)=>kind==='interview'||plan.chunks.length>1;
  const release=await acquire(directory),filename=path.join(directory,'tasks.json');
- let tasks=new Map(),ledgerFields={},queue=Promise.resolve(),closed=false,broken=false,draining=false;
- const controllers=new Map();
+ let tasks=new Map(),ledgerFields={},queue=Promise.resolve(),closed=false,broken=false,draining=false,drainPromise=Promise.resolve(),shutdownPromise;
+ const controllers=new Map(),shutdownController=new AbortController();
  function normalize(value){
   if(!value||value.protocolVersion!==1||!['summary','interview'].includes(value.kind)||value.consent!==true)throw fail('仅支持明确同意的 v1 摘要或编辑访谈任务');
   if(typeof value.idempotencyKey!=='string'||! /^[a-zA-Z0-9_-]{1,128}$/.test(value.idempotencyKey))throw fail('提交幂等键无效');
@@ -162,7 +162,15 @@ export async function createTaskStore({directory,providers,readerDirectory=path.
      await change(task.taskId,{checkpoint:{version:1,planDigest:hash(plan),notes:clone(job.results),inFlight:job.results.length}});return true;
     });
     first=false;if(!ready)break;
-    const response=await (task.kind==='interview'&&typeof providers.interview==='function'?providers.interview(data,{signal:controller.signal}):providers.ask(data,{signal:controller.signal}));
+    const invocation=Promise.resolve().then(()=>task.kind==='interview'&&typeof providers.interview==='function'?providers.interview(data,{signal:controller.signal}):providers.ask(data,{signal:controller.signal}));
+    invocation.catch(()=>{});
+    const response=await new Promise((resolve,reject)=>{
+     const onShutdown=()=>reject(new Error('shutdown'));
+     if(shutdownController.signal.aborted){onShutdown();return;}
+     shutdownController.signal.addEventListener('abort',onShutdown,{once:true});
+     invocation.then(value=>{shutdownController.signal.removeEventListener('abort',onShutdown);resolve(value);},
+      error=>{shutdownController.signal.removeEventListener('abort',onShutdown);reject(error);});
+    });
     if(closed||broken||controller.signal.aborted)break;
     const result=Engine.accept(plan,job,response);
     const continued=await serial(async()=>{
@@ -184,22 +192,26 @@ export async function createTaskStore({directory,providers,readerDirectory=path.
    controllers.delete(task.taskId);
   }
  }
- async function drain(){
-  if(draining||closed||broken)return;draining=true;
-  try{
-   while(!closed&&!broken){
-    let controller;
-    const task=await serial(async()=>{
-     if(closed||broken)return null;
-     const task=[...tasks.values()].find(value=>value.status==='queued');if(!task)return null;
-     controller=new AbortController();controllers.set(task.taskId,controller);
-     const plan=engine(task.kind).plan({segments:task.snapshot}),notes=task.checkpoint?.notes||[];
-     return change(task.taskId,{status:'running',checkpoint:{version:1,planDigest:hash(plan),notes,inFlight:notes.length},progress:{completed:notes.length,total:plan.requests}});
-    });
-    if(!task)break;
-    if(!closed&&!broken)await run(task,controller);
-   }
-  }catch{/* Persistence failures already fail closed. */}finally{draining=false;}
+ function drain(){
+  if(draining||closed||broken)return drainPromise;
+  draining=true;
+  drainPromise=(async()=>{
+   try{
+    while(!closed&&!broken){
+     let controller;
+     const task=await serial(async()=>{
+      if(closed||broken)return null;
+      const task=[...tasks.values()].find(value=>value.status==='queued');if(!task)return null;
+      controller=new AbortController();controllers.set(task.taskId,controller);
+      const plan=engine(task.kind).plan({segments:task.snapshot}),notes=task.checkpoint?.notes||[];
+      return change(task.taskId,{status:'running',checkpoint:{version:1,planDigest:hash(plan),notes,inFlight:notes.length},progress:{completed:notes.length,total:plan.requests}});
+     });
+     if(!task)break;
+     if(!closed&&!broken)await run(task,controller);
+    }
+   }catch{/* Persistence failures already fail closed. */}finally{draining=false;}
+  })();
+  return drainPromise;
  }
  try{await recover();}catch(error){await release();throw error;}
  return Object.freeze({
@@ -270,11 +282,16 @@ export async function createTaskStore({directory,providers,readerDirectory=path.
    controllers.get(id)?.abort();return publicTask(cancelled);
   });},
   shutdown(){
-   if(closed)return queue;closed=true;for(const controller of controllers.values())controller.abort();
-   return serial(async()=>{
-    try{if(!broken){const next=new Map(tasks);for(const [id,task] of next)if(ACTIVE.has(task.status))next.set(id,{...task,status:task.status==='cancel_requested'?'cancelled':'interrupted',updatedAt:now(),error:{code:'executor_interrupted',message:'执行器已退出，已发送请求的结果及额度可能未知；不会自动重新执行。'}});await persist(next);}}
-    finally{await release();}
-   });
+   if(shutdownPromise)return shutdownPromise;
+   closed=true;for(const controller of controllers.values())controller.abort();shutdownController.abort();
+   shutdownPromise=(async()=>{
+    await drainPromise;
+    await serial(async()=>{
+     try{if(!broken){const next=new Map(tasks);for(const [id,task] of next)if(ACTIVE.has(task.status))next.set(id,{...task,status:task.status==='cancel_requested'?'cancelled':'interrupted',updatedAt:now(),error:{code:'executor_interrupted',message:'执行器已退出，已发送请求的结果及额度可能未知；不会自动重新执行。'}});await persist(next);}}
+     finally{await release();}
+    });
+   })();
+   return shutdownPromise;
   }
  });
 }

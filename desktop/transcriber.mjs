@@ -6,13 +6,29 @@ import {StringDecoder} from 'node:string_decoder';
 const script=fileURLToPath(new URL('../transcription.py',import.meta.url));
 const offline={HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1',HF_HUB_DISABLE_IMPLICIT_TOKEN:'1'};
 const phases=new Set(['prepare','recognize','align','speakers','save','done']);
+const ALLOWED_ENV_KEYS=new Set([
+ 'PATH','HOME','USER','LOGNAME','TMPDIR','TEMP','TMP','LANG','LC_ALL','LC_CTYPE',
+ 'SSL_CERT_FILE','SSL_CERT_DIR','REQUESTS_CA_BUNDLE','XDG_CACHE_HOME',
+ 'HF_HOME','HF_HUB_CACHE','HUGGINGFACE_HUB_CACHE','HF_HUB_OFFLINE','TRANSFORMERS_OFFLINE',
+ 'COCONUT_PCM_CACHE','COCONUT_PUNCTUATION_MODEL',
+ 'SYSTEMROOT','COMSPEC','LOCALAPPDATA','USERPROFILE','PATHEXT',
+]);
+const ALLOWED_ENV_PREFIXES=['MLX_','PYTORCH_','OMP_','OPENBLAS_','VECLIB_','COCONUT_ASR_','COCONUT_ALIGN_','COCONUT_SPEAKER_','COCONUT_VAD_','COCONUT_MODEL_'];
+export function transcriberEnvironment(source=process.env,{pcmCache,modelCache}={}){
+ const env={};
+ for(const [key,value] of Object.entries(source)){
+  if(value===undefined)continue;
+  if(ALLOWED_ENV_KEYS.has(key)||ALLOWED_ENV_PREFIXES.some(prefix=>key.startsWith(prefix)))env[key]=value;
+ }
+ return {...env,...offline,COCONUT_PCM_CACHE:path.isAbsolute(pcmCache||'')?pcmCache:'',...(modelCache?{HF_HOME:modelCache}:{})};
+}
 export function createTranscriber({python,profile,scriptPath=script}={}){
  const configured=Boolean(python);
  async function execute(request,{probe=false,signal,pcmCache,onProgress=()=>{}}={}){
   if(!configured)throw Error('本地转录环境未配置');
   signal?.throwIfAborted();
   return new Promise((resolve,reject)=>{
-   const child=spawn(python,['-u',scriptPath,...(probe?['--probe']:[])],{shell:false,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe'],env:{...process.env,...offline,COCONUT_PCM_CACHE:path.isAbsolute(pcmCache||'')?pcmCache:'',...(profile?.model_cache?{HF_HOME:profile.model_cache}:{})}});
+   const child=spawn(python,['-u',scriptPath,...(probe?['--probe']:[])],{shell:false,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe'],env:transcriberEnvironment(process.env,{pcmCache,modelCache:profile?.model_cache})});
    let buffer='',receipt,reason,killer;const decoder=new StringDecoder('utf8');
    const stop=()=>{reason??=signal?.reason||Error('转录已取消');try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch{}killer??=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{}},3000);};
    const timer=setTimeout(()=>{reason=Error(probe?'转录环境检查超时':'转录任务超时');stop();},probe?15000:12*3600*1000);

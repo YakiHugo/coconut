@@ -11,7 +11,7 @@ import {createCaptionShortLinkResolver} from './caption-short-link.mjs';
 import {sourceNetworkFromEnvironment,validateSourceNetwork} from './source-network.mjs';
 import {podcastDownloadPolicyFromEnvironment} from './podcast-download-policy.mjs';
 
-const allowed=new Set(['COCONUT_ASR_PYTHON','COCONUT_MODEL_DIRECTORY','COCONUT_ASR_BACKEND','COCONUT_ASR_MODEL','COCONUT_ALIGN_MODEL','COCONUT_SPEAKER_SEGMENTATION_MODEL','COCONUT_SPEAKER_EMBEDDING_MODEL','COCONUT_READING_PYTHON','COCONUT_PUNCTUATION_MODEL']);
+const allowed=new Set(['COCONUT_ASR_PYTHON','COCONUT_MODEL_DIRECTORY','COCONUT_ASR_BACKEND','COCONUT_ASR_MODEL','COCONUT_ALIGN_MODEL','COCONUT_VAD_MODEL','COCONUT_SPEAKER_SEGMENTATION_MODEL','COCONUT_SPEAKER_EMBEDDING_MODEL','COCONUT_READING_PYTHON','COCONUT_PUNCTUATION_MODEL']);
 export async function desktopTranscriptionSettings({userDataDirectory,env=process.env}={}){
  // Finder does not load a project's .env. Only explicit, local-only model settings
  // are read here; never import service binding, ownership or credential settings.

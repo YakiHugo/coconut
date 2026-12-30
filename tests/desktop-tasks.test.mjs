@@ -264,3 +264,25 @@ test('unknown transient local details never enter persisted or exported task err
  assert.ok(!JSON.stringify(failed).includes('Transient secret phrase'));assert.ok(!JSON.stringify(failed).includes('secret_unknown_code'));
  const disk=await fs.readFile(path.join(directory,'tasks.json'),'utf8');assert.ok(!disk.includes('Transient secret phrase'));assert.ok(!disk.includes('secret_unknown_code'));
 });
+
+test('shutdown awaits in-flight drain work before releasing writer.lock',async t=>{
+ let started,finishAsk;
+ const askStarted=new Promise(resolve=>{started=resolve;});
+ const askGate=new Promise(resolve=>{finishAsk=resolve;});
+ const {directory,store}=await setup(t,async(_data,{signal})=>{
+  started();
+  await new Promise((resolve,reject)=>{
+   signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true});
+   askGate.then(resolve);
+  });
+  return {answer:'Summary',citations:['a']};
+ });
+ const {task}=await store.submit(submission());
+ await askStarted;
+ await store.shutdown();
+ // writer.lock must be removed only after drain/shutdown completed, allowing immediate clean reopen.
+ await assert.rejects(fs.stat(path.join(directory,'writer.lock')),{code:'ENOENT'});
+ const reopened=await createTaskStore({directory,providers:{ask:async()=>{throw new Error('Must not run');}}});
+ try{assert.equal((await reopened.get(task.taskId)).status,'interrupted');}
+ finally{await reopened.shutdown();finishAsk();}
+});

@@ -20,10 +20,13 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
  if(!R.REVIEW_PROVIDERS.includes(defaultProvider))throw fail('默认校对提供商无效');
  await mkdir(directory,{recursive:true,mode:0o700});
  const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(path.join(directory,'review.sqlite'));
- try{db.exec("PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, document_key TEXT NOT NULL, binding TEXT NOT NULL, digest TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, phase TEXT NOT NULL, error TEXT, created INTEGER NOT NULL); CREATE UNIQUE INDEX IF NOT EXISTS active_review ON jobs(binding) WHERE state IN ('queued','running'); UPDATE jobs SET state='interrupted',phase='interrupted' WHERE state='running';");}catch(error){db.close();throw error;}
+ try{
+  db.exec("PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, document_key TEXT NOT NULL, binding TEXT NOT NULL, digest TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, phase TEXT NOT NULL, error TEXT, created INTEGER NOT NULL); CREATE UNIQUE INDEX IF NOT EXISTS active_review ON jobs(binding) WHERE state IN ('queued','running'); UPDATE jobs SET state='interrupted',phase='interrupted' WHERE state='running';");
+  db.exec(`CREATE INDEX IF NOT EXISTS review_history ON jobs(binding,created DESC);
+   CREATE INDEX IF NOT EXISTS queued_review ON jobs(created) WHERE state='queued'`);
+ }catch(error){db.close();throw error;}
  let closing=false,running=null,controller=null,runningId=null,shutdownPromise;
- db.exec(`CREATE INDEX IF NOT EXISTS review_history ON jobs(binding,created DESC);
-  CREATE INDEX IF NOT EXISTS queued_review ON jobs(created) WHERE state='queued'`);
+ const inFlight=new Set();
  const listeners=new Set();
  const emit=(key,type,details={})=>{for(const listener of listeners)listener({key,type,...details});};
  const binding=record=>hash({epoch:record.token.epoch,lifetime:record.identity.lifetime,key:record.key});
@@ -123,33 +126,45 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
   pump();return describe(row(data.operation_id));
  }
  async function result(id){const value=owned(row(id));if(!['ready','applied'].includes(value.state))throw fail('校对尚未完成',409);return {...describe(value),...JSON.parse(await readFile(path.join(work(id),'result.json'),'utf8'))};}
- async function action(id,action){
-  const value=owned(row(id));if(closing)throw fail('校对服务正在停止',503);
+ async function actionImpl(id,action){
+  if(closing)throw fail('校对服务正在停止',503);
+  const value=owned(row(id));
   if(action==='cancel'){
    if(!['queued','running'].includes(value.state))throw fail('此校对任务不能取消',409);update(id,'cancelled');if(runningId===id)controller?.abort();
   }else if(action==='retry'){
-   const request=JSON.parse(value.request),current=record(value.document_key).document;
+   const request=JSON.parse(value.request);
    const ready=request.kind==='reading'&&['ready','applied'].includes(value.state)?await result(id):null;
-   if(!['failed','interrupted','cancelled'].includes(value.state)&&!ready?.reading_review?.fallback_batches)throw fail('此校对任务无需重试',409);
-   checkAutomaticInput(value,request);
+   if(closing)throw fail('校对服务正在停止',503);
+   const latest=owned(row(id));
+   if(latest.state!==value.state)throw fail('此校对任务状态已变化，请刷新后核对',409);
+   if(!['failed','interrupted','cancelled'].includes(latest.state)&&!ready?.reading_review?.fallback_batches)throw fail('此校对任务无需重试',409);
+   const current=record(latest.document_key).document;
+   checkAutomaticInput(latest,request);
    if(R.signature(current)!==R.signature(request.document))throw fail('原稿已变化，请为新稿创建校对任务',409);
    ensureCapacity();
-   if(db.prepare("SELECT id FROM jobs WHERE binding=? AND state IN ('queued','running')").get(value.binding))throw fail('已有校对任务正在进行',409);update(id,'queued');pump();
+   if(db.prepare("SELECT id FROM jobs WHERE binding=? AND state IN ('queued','running')").get(latest.binding))throw fail('已有校对任务正在进行',409);
+   try{update(id,'queued');}catch{throw fail('已有校对任务正在进行',409);}
+   pump();
   }else if(action==='apply'){
    if(!['ready','applied'].includes(value.state))throw fail('校对结果尚未完成',409);
-   const output=await result(id),current=record(value.document_key);owned(value);
+   const output=await result(id);
+   if(closing)throw fail('校对服务正在停止',503);
+   const latest=owned(row(id));
+   if(!['ready','applied'].includes(latest.state))throw fail('校对结果尚未完成',409);
+   const current=record(latest.document_key);
    if(output.kind==='reading'){
-    if(value.state!=='applied')publishReading(value,output.reading_review);
+    if(latest.state!=='applied')publishReading(latest,output.reading_review);
    }else if(current.document.transcript_review?.job_id!==id){
-    const request=JSON.parse(value.request),document=R.merge(current.document,output.input,output.results,{provider:request.provider,model:request.model,jobId:id});Core.validate(document);
+    const request=JSON.parse(latest.request),document=R.merge(current.document,output.input,output.results,{provider:request.provider,model:request.model,jobId:id});Core.validate(document);
     libraryStore.commit({protocolVersion:1,epoch:current.token.epoch,key:current.key,receiptKey:id,action:'put',expected:current.token,document});
    }
    update(id,'applied');
   }else throw fail('校对操作无效');
   return describe(row(id));
  }
+ function action(id,name){const work=actionImpl(id,name);inFlight.add(work);return work.finally(()=>inFlight.delete(work));}
  function list(key){const owner=binding(record(key));return db.prepare('SELECT * FROM jobs WHERE binding=? ORDER BY created DESC LIMIT 20').all(owner).map(describe);}
- function shutdown(){return shutdownPromise??=(async()=>{closing=true;if(controller){update(runningId,'interrupted');controller.abort();}await running;db.close();})();}
+ function shutdown(){return shutdownPromise??=(async()=>{closing=true;if(controller){update(runningId,'interrupted');controller.abort();}await Promise.allSettled([running,...inFlight]);db.close();})();}
  pump();return {create:data=>admit(data),createFromSource,list,get:id=>describe(owned(row(id))),result,action,shutdown,
   subscribe(listener){listeners.add(listener);return ()=>listeners.delete(listener);},
   capabilities:()=>({protocolVersion:1,providers:R.REVIEW_PROVIDERS,defaultProvider,persistent:true,reading:true,automatic:true,audio_upload:false}),providerStatus:reviewer.status};

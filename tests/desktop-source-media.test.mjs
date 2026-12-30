@@ -71,6 +71,28 @@ test('cancellation at the final commit fence preserves the previous receipt',asy
  assert.deepEqual(await store.read(doc.key),prior);
 });
 
+test('failed receipt commit unlinks only newly created media blobs and preserves pre-existing blobs',async t=>{
+ const {directory,library,store}=await setup(t),source=hash(shared.sourceMediaIdentity(doc));
+ const folder=path.join(directory,'source-media');
+ // Fail on the second commitGuard call (inside atomic's beforeCommit, after blob rename).
+ let guardCalls=0;
+ store.setCommitGuard(()=>{if(++guardCalls===2)throw Object.assign(Error('late guard reject'),{status:409});});
+ const freshBytes=Buffer.from('newly created orphaned bytes');
+ await assert.rejects(store.save(doc.key,source,Readable.from([freshBytes]),{type:'audio/mpeg',name:'fresh.mp3'}),/late guard reject/);
+ assert.equal(await store.read(doc.key),null);
+ await assert.rejects(fs.stat(path.join(folder,hash(freshBytes)+'.media')),{code:'ENOENT'});
+
+ // Pre-existing blob shared by another document must NOT be unlinked when commit fails.
+ store.setCommitGuard(null);
+ const sharedBytes=Buffer.from('shared existing bytes');
+ const first=await store.save(doc.key,source,Readable.from([sharedBytes]),{type:'audio/mpeg',name:'first.mp3'});
+ const other={...doc,key:'podcast:other'};commit(library,other);
+ store.setCommitGuard(()=>{throw Object.assign(Error('reject second receipt'),{status:409});});
+ await assert.rejects(store.save(other.key,hash(shared.sourceMediaIdentity(other)),Readable.from([sharedBytes]),{type:'audio/mpeg',name:'second.mp3'}),/reject second receipt/);
+ assert.equal((await fs.stat(path.join(folder,first.sha256+'.media'))).size,sharedBytes.length);
+ assert.deepEqual(await store.read(doc.key),first);
+});
+
 async function playback(store,record,{method='HEAD',range,key=doc.key}={}){const chunks=[],response=new Writable({write(chunk,encoding,done){chunks.push(Buffer.from(chunk));done();}});response.writeHead=function(status,headers){this.status=status;this.headers=headers;};response.setHeader=()=>{};response.bytes=()=>Buffer.concat(chunks);await store.stream(key,record.binding,record.sha256,{method,headers:range?{range}:{}},response);return response;}
 async function countHashes(t,file){const handle=await fs.open(file,'r'),prototype=Object.getPrototypeOf(handle),original=prototype.createReadStream;await handle.close();let hashes=0,hold=null;const gates=[];
  t.mock.method(prototype,'createReadStream',function(options){const stream=original.call(this,options);if(options?.start===0&&options.end===undefined){hashes++;if(hold){const iterate=stream[Symbol.asyncIterator].bind(stream),gate=hold;stream[Symbol.asyncIterator]=async function*(){await gate;yield* iterate();};}}return stream;});return {count:()=>hashes,hold(){hold=new Promise(resolve=>gates.push(resolve));},release(){for(const resolve of gates.splice(0))resolve();hold=null;}};

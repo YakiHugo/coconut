@@ -102,7 +102,9 @@ function executorStatus(data, persistentTasks) {
 
 export async function diagnoseDevelopment({port = DEFAULT_PORT, nodeVersion = process.versions.node, timeoutMs = DEADLINE_MS, request = http.request} = {}) {
   if (!validPort(port) || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > DEADLINE_MS) throw new Error('Invalid diagnostic options');
-  const nodeSupported = /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(nodeVersion) && Number.parseInt(nodeVersion, 10) >= 22;
+  const nodeMatch = /^(\d+)\.(\d+)\.\d+(?:[-+].*)?$/.exec(nodeVersion);
+  const nodeMajor = nodeMatch ? Number(nodeMatch[1]) : 0, nodeMinor = nodeMatch ? Number(nodeMatch[2]) : 0;
+  const nodeSupported = Boolean(nodeMatch) && ((nodeMajor === 22 && nodeMinor >= 21) || (nodeMajor === 24 && nodeMinor >= 5) || nodeMajor >= 25);
   const report = {port, nodeVersion, nodeSupported, service:'unconfirmed', capabilities:{}, executor:'not_checked', exitCode:1};
   const deadline = performance.now() + timeoutMs;
   const health = await readDoctorMetadata({port, route:'/api/health', deadline, request});
@@ -120,7 +122,7 @@ export async function diagnoseDevelopment({port = DEFAULT_PORT, nodeVersion = pr
     report.capabilities[key] = typeof value === 'boolean' ? value : null;
   }
   const library=health.data.library_storage;
-  if(record(library)&&['desktop','development','cli','embedded'].includes(library.mode)&&typeof library.directory==='string'&&library.directory.length<=4096&&!/[\x00-\x1f\x7f]/.test(library.directory))report.library={mode:library.mode,directory:library.directory,enabled:library.enabled===true,code:typeof library.unavailable?.code==='string'&&/^[a-z_]{1,60}$/.test(library.unavailable.code)?library.unavailable.code:null};
+  if(record(library)&&['desktop','development','cli','embedded','service'].includes(library.mode)&&typeof library.directory==='string'&&library.directory.length<=4096&&!/[\x00-\x1f\x7f]/.test(library.directory))report.library={mode:library.mode,directory:library.directory,enabled:library.enabled===true,code:typeof library.unavailable?.code==='string'&&/^[a-z_]{1,60}$/.test(library.unavailable.code)?library.unavailable.code:null};
   const captions=health.data.caption_sources;
   if(record(captions)&&typeof captions.available==='boolean'&&typeof captions.code==='string')report.captions={available:captions.available,code:/^(?:ready|CAPTION_[A-Z_]{1,60})$/.test(captions.code)?captions.code:'CAPTION_UNKNOWN',providers:Array.isArray(captions.providers)?captions.providers.filter(p=>record(p)&&['x','youtube','bilibili'].includes(p.id)&&typeof p.available==='boolean').map(p=>({id:p.id,label:{x:'X / Twitter',youtube:'YouTube',bilibili:'Bilibili'}[p.id],available:p.available})):[]};
   const executor = await readDoctorMetadata({port, route:'/api/v1/executor', deadline, request});
@@ -144,7 +146,7 @@ const ISSUES = {
 
 export function formatDoctorReport(report) {
   const origin = `http://127.0.0.1:${report.port}`;
-  const lines = ['Coconut 只读开发诊断', `Node.js ${report.nodeVersion}：${report.nodeSupported ? '满足 Node.js 22+' : '需要切换到 Node.js 22+'}`,
+  const lines = ['Coconut 只读开发诊断', `Node.js ${report.nodeVersion}：${report.nodeSupported ? '满足 Node.js 22.21+ / 24.5+' : '需要切换到 Node.js 22.21+ 或 24.5+'}`,
     `检查地址：${origin}（只检查此端口，不扫描或自动启动）`];
   if (report.health !== 'ok') lines.push(`服务：${ISSUES[report.health]}${report.httpStatus ? `（HTTP ${report.httpStatus}）` : ''}`);
   else if (report.service === 'python') {
@@ -154,7 +156,7 @@ export function formatDoctorReport(report) {
   } else if (report.service === 'desktop-bridge') {
     lines.push(report.library?'服务：desktop-bridge 在线（入口与统一书架目录见下方；不验证任务目录）':'服务：desktop-bridge 在线（旧版 health 未报告启动入口，也不验证任务目录）');
     lines.push('接口能力：' + Object.entries(CAPABILITIES).map(([key, label]) => `${label}=${report.capabilities[key] === true ? '已声明' : report.capabilities[key] === false ? '未启用' : '未报告'}`).join('；'));
-    if(report.library)lines.push(`统一书架：${report.library.mode} · ${report.library.directory} · ${report.library.enabled?'可用，需在书架工具明确确认迁移':`不可用（${report.library.code||'unknown'}），阅读仍可使用`}`,'桌面、开发、轻量 CLI 默认书架目录不同；切换入口不会自动迁移数据。显式 COCONUT_LIBRARY_DIRECTORY 必须为绝对路径。');
+    if(report.library)lines.push(`统一书架：${report.library.mode} · ${report.library.directory} · ${report.library.enabled?'可用':`不可用（${report.library.code||'unknown'}），阅读仍可使用`}`,'桌面、服务、开发和轻量 CLI 默认书架目录不同；切换入口不会自动迁移数据。显式 COCONUT_LIBRARY_DIRECTORY 必须为绝对路径。');
     if(report.captions)lines.push(`字幕获取：${report.captions.available?`已启用：${report.captions.providers?.filter(p=>p.available).map(p=>p.label).join(' / ')||'公开字幕'}；平台访问限制仍可能阻止获取`:`未就绪（${report.captions.code}）；${captionSetupGuidance(report.captions.code)}`}`);
     if(report.captions&&!report.captions.available)lines.push(CAPTION_START_GUIDANCE);
     const states = {ready:'就绪（仅 metadata，未读取任务内容）', disabled:'未配置持久任务存储；服务仍在线',
@@ -164,19 +166,19 @@ export function formatDoctorReport(report) {
     lines.push(`后台摘要 metadata：${states[report.executor]}`);
   } else lines.push('服务：端口已响应，但不是已支持的 Coconut health 协议；可能是其他服务或不兼容版本');
   lines.push('提供商安装、登录和额度均未检查；接口能力不代表模型可用。');
-  if (!report.nodeSupported) lines.push('下一步：切换到 Node.js 22+，再运行 pnpm run doctor。');
+  if (!report.nodeSupported) lines.push('下一步：切换到 Node.js 22.21+ 或 24.5+，再运行 pnpm run doctor。');
   if (report.health === 'not_listening' && report.port === DEFAULT_PORT) {
-    lines.push('下一步：在仓库根目录另开终端运行 pnpm run dev:bridge，保持运行后再执行 pnpm run doctor。');
+    lines.push('下一步：在仓库根目录另开终端运行 pnpm run dev（或纯后端开发 pnpm run dev:bridge / 服务启动 pnpm start），保持运行后再执行 pnpm run doctor。');
   } else if (report.health === 'not_listening') {
-    lines.push('下一步：核对你要检查的服务端口。pnpm run dev:bridge 固定使用 8080；先运行 pnpm run doctor 检查 8080，再决定是否运行 pnpm run dev:bridge。');
+    lines.push('下一步：核对你要检查的服务端口。pnpm run dev:bridge 固定使用 8080；先运行 pnpm run doctor 检查 8080，再决定是否运行 pnpm run dev 或 pnpm run dev:bridge。');
   } else if (report.service === 'desktop-bridge' && report.executor === 'ready') {
-    lines.push(`下一步：用开发专用浏览器配置打开 ${origin}；reader 修改后刷新，服务代码修改后再手动重启。`);
+    lines.push(`下一步：用开发专用浏览器配置打开 ${origin}；服务代码修改后再手动重启。`);
   } else if (report.service === 'desktop-bridge' && report.executor === 'storage_unavailable') {
-    lines.push('下一步：检查启动终端的任务存储提示，不要删除或覆盖任务数据。确认进行中任务后再决定重启；源码开发命令为 pnpm run dev:bridge。');
+    lines.push('下一步：检查启动终端的任务存储提示，不要删除或覆盖任务数据。确认进行中任务后再决定重启；开发命令为 pnpm run dev 或 pnpm run dev:bridge。');
   } else if (report.service === 'python' || report.executor === 'disabled') {
-    lines.push(`下一步：可继续在 ${origin} 使用该服务。若要源码开发后台摘要，先确认并手动停止占用 8080 的服务，再从仓库根目录运行 pnpm run dev:bridge。`);
+    lines.push(`下一步：可继续在 ${origin} 使用该服务。若要源码开发后台摘要，先确认并手动停止占用 8080 的服务，再从仓库根目录运行 pnpm run dev 或 pnpm run dev:bridge。`);
   } else {
-    lines.push('下一步：核对所选端口的服务与启动终端。不要登录或重试未知接口；若要源码开发，确认 8080 空闲后从仓库根目录运行 pnpm run dev:bridge。');
+    lines.push('下一步：核对所选端口的服务与启动终端。不要登录或重试未知接口；若要源码开发，确认 8080 空闲后从仓库根目录运行 pnpm run dev 或 pnpm run dev:bridge。');
   }
   lines.push('提示：不同 origin 的浏览器书架彼此独立；同一 8080 地址也可能已有书架，切换前先导出备份。');
   return lines.join('\n');

@@ -107,3 +107,13 @@ test('late reading review cannot publish after the source changes',async t=>{
  assert.equal(f.library.get('one').document.reading_review,undefined);
  assert.equal(f.library.get('one').document.segments[0].text,'人工修正');
 });
+
+test('shutdown waits for in-flight action and rejects post-shutdown apply cleanly',async t=>{
+ const f=await fixture(t);
+ const job=f.jobs.create(f.input());
+ await until(()=>f.jobs.get(job.id).state==='ready');
+ // Start apply and shutdown concurrently; shutdown must wait without DB-closed errors.
+ const [applied]=await Promise.allSettled([f.jobs.action(job.id,'apply'),f.jobs.shutdown()]);
+ assert.ok(applied.status==='fulfilled'||(applied.status==='rejected'&&applied.reason.status===503));
+ await assert.rejects(f.jobs.action(job.id,'apply'),error=>error.status===503);
+});

@@ -29,7 +29,7 @@ import {privateProxyProfile,privateProxyFromEnvironment,authorizeClient,describe
 
 export const CAPABILITIES = Object.freeze({reader:true,local_agents:true,subscription_ask:true,subscription_translation:true,media_import:false,local_translation:false,podcast_import:true,caption_import:false});
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const ASSETS = new Map([['/','index.html'],...['index.html','summary.js','interview.js','editions.js','task-client.js','core.js','client-capabilities.js','passages.js','passage-playback.js','library-store.js','indexeddb-document-adapter.js','canonical-library.js','storage-provider.js','react-app.js','react-app.css','coconut-mark.png'].map(name=>['/'+name,name])]);
+const ASSETS = new Map([['/','index.html'],...['index.html','summary.js','interview.js','editions.js','task-client.js','core.js','client-capabilities.js','passages.js','passage-playback.js','library-store.js','canonical-library.js','storage-provider.js','react-app.js','react-app.css','coconut-mark.png'].map(name=>['/'+name,name])]);
 const MIME = {'.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};
 const MAX_BODY = 1024 * 1024;
 export const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
@@ -46,10 +46,14 @@ export function createBridge({readerDirectory = path.resolve(ROOT,'../reader'), 
     message:capabilities.caption_import?'可尝试获取已启用来源的公开原语言字幕；平台访问限制仍可能阻止获取。':captionStatus?.mode==='bundled-helper'?packagedCaptionGuidance(captionStatus.code):'字幕助手未就绪。可导入或粘贴已有字幕；开发环境可用 COCONUT_CAPTION_PYTHON 指定已安装的兼容 Python。不会自动安装依赖或启动识别。'});
   const ingestionService = createIngestionService({podcastSources,captionService,captionStatus:captionSources,captionShortLinkResolver,videoAudioProviders:videoAudioService?.available===true?videoAudioService.providers||[]:[],videoSourceMedia:videoAudioService?.sourceAvailable===true});
   const active = new Set();
-  const streams=new Set();
+  const streams=new Map();
+  const writeStream=(res,close,frame)=>{
+    if(res.writableEnded||res.destroyed){close(true);return;}
+    try{if(!res.write(frame))close(true);}catch{close(true);}
+  };
   const sendEvent=({type,...data})=>{
     const frame='event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';
-    for(const stream of streams)if(!stream.write(frame))stream.end();
+    for(const [res,close] of [...streams])writeStream(res,close,frame);
   };
   const stopSourceEvents=sourceJobs?.subscribe?.(sendEvent);
   const stopReadingEvents=cleanReadingJobs?.subscribe?.(sendEvent);
@@ -84,12 +88,22 @@ export function createBridge({readerDirectory = path.resolve(ROOT,'../reader'), 
         if(!sourceJobs)return json(503,{error:'来源任务未启用'});
         if(streams.size>=32)return json(503,{error:'事件订阅已达上限'});
         res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
-        res.write('retry: 4000\n\n');
-        streams.add(res);
-        const heartbeat=setInterval(()=>{if(!res.write(': heartbeat\n\n'))res.end();},15000);
-        const close=()=>{clearInterval(heartbeat);streams.delete(res);res.end();};
-        controller.signal.addEventListener('abort',close,{once:true});
-        res.once('close',close);
+        let closed=false,heartbeat;
+        const close=(destroy=false)=>{
+          if(closed)return;
+          closed=true;
+          clearInterval(heartbeat);
+          streams.delete(res);
+          if(destroy&&!res.destroyed)res.destroy();
+          else if(!res.writableEnded&&!res.destroyed)res.end();
+        };
+        res.on('error',()=>close(true));
+        controller.signal.addEventListener('abort',()=>close(false),{once:true});
+        res.once('close',()=>close(false));
+        streams.set(res,close);
+        heartbeat=setInterval(()=>writeStream(res,close,': heartbeat\n\n'),15000);
+        heartbeat.unref?.();
+        writeStream(res,close,'retry: 4000\n\n');
         return;
       }
       if(await handleLibraryRequest({req,pathname,origin,json,store:libraryStore,unavailable:libraryUnavailable}))return;
@@ -304,9 +318,10 @@ export function createBridge({readerDirectory = path.resolve(ROOT,'../reader'), 
   // Main-process-only lifecycle inspection; never exposed as a remote control API.
   server.sourceTaskLifecycle={activity:()=>sourceJobs?.activity()||{active:0},
     pause:id=>sourceJobs?.pauseAdmission(id)??true,resume:id=>sourceJobs?.resumeAdmission(id)};
-  server.requestTimeout = 30000; server.headersTimeout = 10000;
+  server.requestTimeout = 0; server.headersTimeout = 10000;
   let resources;
   const stopResources=()=>resources??=(async()=>{
+    for(const close of [...streams.values()])close();
     stopSourceEvents?.();stopReadingEvents?.();stopReviewEvents?.();
     await sourceJobs?.shutdown();
     await Promise.all([taskStore?.shutdown(),readabilityJobs?.shutdown(),reviewJobs?.shutdown(),cleanReadingJobs?.shutdown(),sourceMediaStore?.shutdown()]);
@@ -368,11 +383,11 @@ export async function startBridge({port = 8080, host = '127.0.0.1', taskDirector
   }
   if(options.libraryStore&&libraryDirectory&&!options.reviewJobs){
     options.transcriptReviewer??=createTranscriptReviewer();
-    try{options.reviewJobs=await createTranscriptReviewJobs({directory:path.join(libraryDirectory,'transcript-review'),libraryStore:options.libraryStore,reviewer:options.transcriptReviewer,defaultProvider:options.reviewProvider||process.env.COCONUT_TRANSCRIPT_REVIEW_PROVIDER||'codex'});}
+    try{options.reviewJobs=await createTranscriptReviewJobs({directory:path.join(libraryDirectory,'transcript-review'),libraryStore:options.libraryStore,reviewer:options.transcriptReviewer,defaultProvider:(options.reviewProvider??process.env.COCONUT_TRANSCRIPT_REVIEW_PROVIDER)||'codex'});}
     catch(error){await Promise.allSettled([options.sourceMediaStore?.shutdown(),options.taskStore?.shutdown(),options.readabilityJobs?.shutdown(),options.reviewJobs?.shutdown()]);options.libraryStore.close();throw error;}
   }
   if(options.libraryStore&&libraryDirectory&&!options.cleanReadingJobs){
-    const python=options.cleanupPython||options.readingPython||process.env.COCONUT_CLEANUP_PYTHON||process.env.COCONUT_READING_PYTHON||process.env.COCONUT_ASR_PYTHON||'python3';
+    const python=(options.cleanupPython!==undefined?options.cleanupPython:options.readingPython!==undefined?(options.readingPython||options.asrPython||''):(process.env.COCONUT_CLEANUP_PYTHON||process.env.COCONUT_READING_PYTHON||process.env.COCONUT_ASR_PYTHON))||'python3';
     try{options.cleanReadingJobs=await createCleanReadingJobs({directory:path.join(libraryDirectory,'clean-reading'),libraryStore:options.libraryStore,sourceMediaStore:options.sourceMediaStore,planner:options.cleanReadingPlanner||createCleanReadingPlanner({python,pcmCache:options.sourceMediaStore?.pcmCacheDirectory})});}
     catch(error){await Promise.allSettled([options.sourceMediaStore?.shutdown(),options.taskStore?.shutdown(),options.readabilityJobs?.shutdown(),options.reviewJobs?.shutdown()]);options.libraryStore.close();throw error;}
   }
@@ -388,6 +403,8 @@ export async function startBridge({port = 8080, host = '127.0.0.1', taskDirector
 if (process.argv[1] && await realpath(process.argv[1]).catch(()=>null) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.length && (args.length !== 2 || args[0] !== '--port')) { console.error('Usage: node desktop/server.mjs [--port 8080]'); process.exit(1); }
+  const [major,minor]=process.versions.node.split('.').map(Number);
+  if(major<22||major===22&&minor<21||major===23||major===24&&minor<5){console.error('Coconut requires Node.js 22.21+ or 24.5+ for standard proxy agents.');process.exit(1);}
   const library=libraryLocation({mode:'cli'});
   const network=sourceNetworkFromEnvironment();
   let fetchResource;

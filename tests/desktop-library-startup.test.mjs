@@ -12,7 +12,7 @@ import {startDevelopmentBridge} from '../desktop/dev.mjs';
 import {startBridge} from '../desktop/server.mjs';
 import {diagnoseDevelopment,formatDoctorReport} from '../desktop/doctor.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
-async function fixture(t){const dir=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-startup-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));return dir;}
+async function fixture(t){const dir=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'coconut-startup-')));t.after(()=>fs.rm(dir,{recursive:true,force:true}));return dir;}
 async function stop(server){await new Promise(resolve=>server.shutdown(resolve));}
 async function child(t,dir,{entry='server',library=path.join(dir,'library'),extra=[],entryRoot=root}={}){
  const p=spawn(process.execPath,[...extra,path.join(entryRoot,`desktop/${entry}.mjs`),...(entry==='server'?['--port','0']:[])],{cwd:dir,env:{...process.env,HOME:dir,COCONUT_LIBRARY_DIRECTORY:library,COCONUT_CAPTION_PYTHON:''},stdio:['ignore','pipe','pipe']});

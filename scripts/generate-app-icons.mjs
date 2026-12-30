@@ -1,8 +1,9 @@
 /** Build-format derivatives of the approved original B. No drawing or dependencies. */
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {realpathSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {deflateSync,inflateSync,constants} from 'node:zlib';
-import {fileURLToPath,pathToFileURL} from 'node:url';
+import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
@@ -177,7 +178,12 @@ export async function generateAppIcons({check=false,directory=ICON_DIRECTORY}={}
   return outputs;
 }
 
-if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+const isMain=()=>{
+  if(!process.argv[1])return false;
+  try{return realpathSync(process.argv[1])===realpathSync(fileURLToPath(import.meta.url));}
+  catch{return false;}
+};
+if(isMain()){
   const args=process.argv.slice(2),output=args.filter(arg=>arg.startsWith('--output='));
   if(output.length>1||output[0]==='--output='||args.some(arg=>arg!=='--check'&&!arg.startsWith('--output=')))throw new Error('Usage: node scripts/generate-app-icons.mjs [--check] [--output=directory]');
   await generateAppIcons({check:args.includes('--check'),directory:output.length?path.resolve(output[0].slice(9)):ICON_DIRECTORY});

@@ -45,7 +45,7 @@ function fakeHTTP(specs) {
 
 async function inspect(specs, options = {}) {
   const transport = fakeHTTP(specs);
-  const report = await diagnoseDevelopment({nodeVersion:'22.0.0', ...options, request:transport.request});
+  const report = await diagnoseDevelopment({nodeVersion:'22.21.0', ...options, request:transport.request});
   return {report, text:formatDoctorReport(report), ...transport};
 }
 
@@ -171,11 +171,22 @@ test('redirects and HTTP errors never print response bodies, locations or authen
 });
 
 test('Node version reflects the actual runtime requirement independently of a healthy service', async () => {
-  for (const nodeVersion of ['20.18.0', '22.0.0', '24.19.0']) {
+  for (const [nodeVersion, supported] of [['20.18.0', false], ['22.20.0', false], ['22.21.0', true], ['23.11.0', false], ['24.4.0', false], ['24.5.0', true], ['24.19.0', true], ['25.8.2', true]]) {
     const {report, text} = await inspect([{data:pythonHealth}], {nodeVersion});
-    assert.equal(report.nodeVersion, nodeVersion); assert.equal(report.exitCode, nodeVersion.startsWith('20') ? 1 : 0);
+    assert.equal(report.nodeVersion, nodeVersion); assert.equal(report.nodeSupported, supported); assert.equal(report.exitCode, supported ? 0 : 1);
     assert.match(text, new RegExp(`Node.js ${nodeVersion}`));
   }
+});
+
+test('doctor accepts service startupMode in library_storage without outdated migration wording', async () => {
+  const {report, text} = await inspect([
+    {data:{...bridgeHealth(), library_storage:{mode:'service', directory:'/srv/coconut/library', enabled:true}}},
+    {data:executor()},
+  ]);
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(report.library, {mode:'service', directory:'/srv/coconut/library', enabled:true, code:null});
+  assert.match(text, /统一书架：service · \/srv\/coconut\/library · 可用/);
+  assert.doesNotMatch(text, /明确确认迁移/);
 });
 
 test('a shared absolute deadline ends stalled headers and does not retry', async () => {
