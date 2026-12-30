@@ -32,7 +32,9 @@ function sourcePosition(host:HTMLElement, viewport:HTMLElement|Window, position:
     const row=cue.closest('.rw-passage,.rw-cue');
     row?.getBoundingClientRect();
     const range=document.createRange();range.selectNodeContents(speech);
-    const rect=[...(range.getClientRects?.()||speech.getClientRects())].find(rect=>rect.width>0&&rect.height>0)
+    const firstRect=(rects?:DOMRectList|DOMRect[]|null)=>[...(rects||[])].find(rect=>rect.width>0&&rect.height>0);
+    const rect=firstRect(range.getClientRects?.())
+        ||firstRect(speech.getClientRects?.())
         ||(!following?row?.getBoundingClientRect():null);
     if(!rect)return;
     const {top,bottom}=readingBounds(host,viewport);

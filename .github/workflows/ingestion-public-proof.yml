@@ -52,16 +52,6 @@ jobs:
       - run: pnpm run build:reader-ui
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/react-video-audio-browser.mjs
-      - name: Return exact generated public reader assets for review
-        run: |
-          node --input-type=module <<'NODE'
-          import {readFile} from 'node:fs/promises';
-          import {createHash} from 'node:crypto';
-          for(const path of ['reader/react-app.js','reader/react-app.css','reader/index.html']){
-            const bytes=await readFile(path),base64=bytes.toString('base64'),sha256=createHash('sha256').update(bytes).digest('hex');
-            for(let offset=0;offset<base64.length;offset+=8000)console.log('COCONUT_READER_ASSET '+JSON.stringify({path,offset,total:base64.length,sha256,data:base64.slice(offset,offset+8000)}));
-          }
-          NODE
   source-preflight:
     if: github.event_name == 'workflow_dispatch' && inputs.run_asr == true
     runs-on: ubuntu-latest

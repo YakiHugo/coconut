@@ -13,7 +13,10 @@ import signal
 import sys
 import threading
 import time
+from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from audio_pipeline import AudioChunk
 
 os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
                   HF_HUB_DISABLE_IMPLICIT_TOKEN='1')
@@ -94,46 +97,66 @@ def sentence_segments(segments):
     checkpoints intact; derive readable cues before assigning acoustic speakers.
     Untimed or incompletely aligned text keeps its original coarse extent.
     """
+    from audio_pipeline import trim_word_edges
+    from transcript_boundaries import _lexeme_crosses
+
+    terminal = re.compile(r'[。！？.!?][\s"”’」』）)]*$')
+    clause = re.compile(r'[，,；;：:][\s"”’」』）)]*$')
     result = []
     for index, segment in enumerate(segments):
-        first_output = len(result)
         words = segment.get('words') or []
         if not words or ''.join(word['word'] for word in words).strip() != segment['text'].strip():
             result.append(segment)
             continue
-        group = []
+        groups = []
+        first = 0
+        while first < len(words):
+            length = 0
+            last_break = None
+            for i in range(first, len(words)):
+                word = words[i]
+                length += len(word['word'])
+                cut = i + 1
+                if terminal.search(word['word']):
+                    break
+                following = words[cut] if cut < len(words) else None
+                gap = following['start'] - word['end'] if following else 0.
+                comma = clause.search(word['word'])
+                long = word['end'] - words[first]['start'] >= 45
+                safe = (following is not None and (gap >= .15 or comma or long) and
+                        not _lexeme_crosses(word['word'], following['word']))
+                if safe and (gap >= .15 or comma):
+                    last_break = cut
+                    if gap > .8 or (length >= 160 and comma):
+                        break
+                if long and last_break is not None:
+                    cut = last_break
+                    break
+                if following is None or (long and safe):
+                    break
 
-        def emit_group():
-            if group:
-                aligned, offset = [], 0
-                for word in group:
-                    item = dict(word)
-                    if 'text_start' in item or 'text_end' in item:
-                        item.update(text_start=offset, text_end=offset + len(item['word']))
-                    aligned.append(item)
-                    offset += len(item['word'])
-                result.append({**segment, 'text': ''.join(word['word'] for word in group),
-                               'start': min(word['start'] for word in group),
-                               'end': max(word['end'] for word in group), 'words': aligned})
-                group.clear()
+            group = words[first:cut]
+            start = max(segment['start'], min(w['start'] for w in group))
+            while groups and groups[-1][0] > start:
+                _, prior = groups.pop()
+                group = prior + group
+            groups.append((start, group))
+            first = cut
 
-        for word in words:
-            if group and word['start'] - group[-1]['end'] > .8:
-                emit_group()
-            group.append(word)
-            text = ''.join(item['word'] for item in group)
-            if (re.search(r'[。！？.!?][\s"”’」』）)]*$', word['word']) or
-                    len(text) >= 160 and re.search(r'[，,；;：:][\s"”’」』）)]*$', word['word']) or
-                    group[-1]['end'] - group[0]['start'] >= 45):
-                emit_group()
-        emit_group()
-        # Overlapping ASR extents can make a late sentence start after a
-        # subsequent source extent. Preserve source order and its coarse clock.
-        starts = [cue['start'] for cue in result[first_output:]]
         if index + 1 < len(segments):
-            starts.append(segments[index+1]['start'])
-        if any(a > b for a, b in zip(starts, starts[1:])):
-            result[first_output:] = [segment]
+            next_start = segments[index+1]['start']
+            while len(groups) > 1 and groups[-1][0] > next_start:
+                _, trailing = groups.pop()
+                groups[-1][1].extend(trailing)
+            if groups[-1][0] > next_start:
+                groups[-1] = (segment['start'], groups[-1][1])
+
+        for start, group in groups:
+            aligned = trim_word_edges(group)
+            if not aligned:
+                continue
+            result.append({**segment, 'text': ''.join(w['word'] for w in aligned),
+                           'start': start, 'end': max(start, max(w['end'] for w in aligned)), 'words': aligned})
     return result
 
 
@@ -192,7 +215,7 @@ def checkpoint(path, operation):
     return result
 
 
-QWEN_ADAPTER = 'qwen-local-segment-retry-v3'
+QWEN_ADAPTER = 'qwen-acoustic-retry-v5'
 
 
 def _covers_audio(segments, duration):
@@ -213,10 +236,10 @@ def _decode_failed(result, budget, duration):
     return any(len(match.group()) >= 40 for match in re.finditer(r'(.{1,20}?)\1{19,}', letters))
 
 
-def _missing_audio_ranges(path, frames, result):
+def _missing_audio_ranges(waveform, result):
     import numpy as np
-    from audio_pipeline import aligner_audio, SAMPLE_RATE
-    duration = frames / SAMPLE_RATE
+    from audio_pipeline import SAMPLE_RATE
+    duration = len(waveform) / SAMPLE_RATE
     segments = result.segments or []
     if not segments and result.text.strip():
         return []
@@ -235,13 +258,28 @@ def _missing_audio_ranges(path, frames, result):
         if end - start < .5:
             continue
         first = round(start * SAMPLE_RATE)
-        samples = aligner_audio(Path(path), first, round(end * SAMPLE_RATE))
+        samples = waveform[first:round(end * SAMPLE_RATE)]
         for offset in range(0, len(samples), SAMPLE_RATE):
             block = samples[offset:offset + SAMPLE_RATE]
             if len(block) >= SAMPLE_RATE // 2 and np.mean(block * block) >= .005 ** 2:
                 a = first + offset
                 audible.append((a / SAMPLE_RATE, (a + len(block)) / SAMPLE_RATE))
     return audible
+
+
+def _fill_blank_extents(original, retry, duration):
+    """A valid first pass owns its nonempty text extents before word alignment."""
+    from types import SimpleNamespace
+    kept = [s for s in original.segments or () if s['text'].strip()]
+    if not kept:
+        return retry
+    segments = list(kept)
+    for s in retry.segments or ():
+        if (s['text'].strip() and 0 <= s['start'] < s['end'] <= duration + .001 and
+                not any(s['start'] < old['end'] and old['start'] < s['end'] for old in kept)):
+            segments.append(s)
+    segments.sort(key=lambda s: s['start'])
+    return SimpleNamespace(text=''.join(s['text'] for s in segments), segments=segments)
 
 
 class QwenBackend:
@@ -307,58 +345,110 @@ class QwenBackend:
         if mlx is not None:
             mlx.clear_cache()
 
-    def recognize_text(self, path, duration, request_id, directory):
+    def _generate(self, waveform, budget, options):
         from mlx_audio.stt import load
+        with contextlib.redirect_stdout(sys.stderr):
+            if self.asr is None:
+                self.asr = load(self.profile['asr_model'])
+            return self.asr.generate(waveform, max_tokens=budget, verbose=False, **options)
+
+    def retry_silence_windows(self, waveform, speech, key, directory, check):
+        """Decode bounded subwindows and project their extents onto the parent clock."""
+        from audio_pipeline import SAMPLE_RATE, _silence_chunk_plan
+        from transcript import save_document
+        from types import SimpleNamespace
+        duration = len(waveform) / SAMPLE_RATE
+        size = min(45., max(1., duration / 2))
+        minimum = 30 * SAMPLE_RATE if duration >= 60 else 0
+        windows, _, _ = _silence_chunk_plan(len(waveform), speech, size, 0, None, minimum_core_frames=minimum)
+        options = {'system_prompt': self.vocabulary_prompt} if self.vocabulary_prompt else {}
+        segments = []
+        for window in windows:
+            check()
+            path = directory / f'retry-{key}-{window.start_frame}-{window.end_frame}.json'
+            if path.exists():
+                local = json.loads(path.read_text())
+            else:
+                result = self._generate(waveform[window.start_frame:window.end_frame], 4096, options)
+                if _decode_failed(result, 4096, window.duration):
+                    return None
+                local = result.segments or [dict(start=0., end=window.duration, text=result.text)]
+                save_document(local, path)
+            segments.extend({**item, 'start': item['start'] + window.start,
+                             'end': item['end'] + window.start} for item in local)
+        raw = dict(text=''.join(item['text'] for item in segments), segments=segments)
+        if not raw['text'].strip() or _decode_failed(SimpleNamespace(**raw), 4096 * len(windows), duration):
+            return None
+        return raw
+
+    def recognize_text(self, audio, duration, request_id, directory, *, speech=None, check=lambda: None):
+        from audio_pipeline import SAMPLE_RATE, aligner_audio
+        from types import SimpleNamespace
         raw_path = directory / ('recognition-' + request_id + '.json')
 
         def recognize():
-            if self.asr is None:
-                with contextlib.redirect_stdout(sys.stderr):
-                    self.asr = load(self.profile['asr_model'])
+            waveform = (aligner_audio(Path(audio), 0, round(duration * SAMPLE_RATE))
+                        if isinstance(audio, (str, Path)) else audio)
             budget = min(16384, max(256, math.ceil(duration * 12) + 64))
-            with contextlib.redirect_stdout(sys.stderr):
-                result = self.asr.generate(str(path), max_tokens=budget, verbose=False, **self.hints)
+            result = self._generate(waveform, budget, self.hints)
             failed = _decode_failed(result, budget, duration)
-            frames = round(duration * 16000)
-            missing = _missing_audio_ranges(path, frames, result)
+            missing = _missing_audio_ranges(waveform, result)
             missing_seconds = sum(b-a for a,b in missing)
             stats = dict(first_pass_missing_ranges=missing, first_pass_invalid_decode=failed,
                          retry_attempted=False, retry_recovered=False, retry_elapsed_seconds=0.)
+            raw = dict(text=result.text, segments=result.segments, asr_observation=stats)
+            if speech is not None and not failed and missing_seconds >= 8.:
+                # Raw ASR extents can span an entire window. Only alignment can
+                # distinguish a recovered word from a hallucination in silence.
+                stats['retry_deferred_to_alignment'] = True
+                raw['alignment_warning'] = 'Audible audio has no first-pass text'
+                return raw
             if failed or missing_seconds >= 8.:
                 if duration < 4:
                     raise RuntimeError('ASR decoding failed; text may be incomplete')
-                retry_budget = min(16384, max(4096, budget * 2))
-                retry_options = {'system_prompt':self.vocabulary_prompt} if self.vocabulary_prompt else {}
                 started = time.monotonic()
-                with contextlib.redirect_stdout(sys.stderr):
-                    retry = self.asr.generate(str(path), max_tokens=retry_budget,
-                        chunk_duration=min(30, duration / 2), verbose=False, **retry_options)
+                if speech is None:
+                    # Direct path-based callers do not supply a recording-level VAD.
+                    retry_budget = min(16384, max(4096, budget * 2))
+                    options = {'system_prompt': self.vocabulary_prompt} if self.vocabulary_prompt else {}
+                    retry = self._generate(waveform, retry_budget, dict(options, chunk_duration=min(30, duration/2)))
+                    valid = not _decode_failed(retry, retry_budget, duration) and _covers_audio(retry.segments, duration)
+                else:
+                    candidate = self.retry_silence_windows(waveform, speech, request_id, directory, check)
+                    valid = candidate is not None
+                    if valid:
+                        retry = SimpleNamespace(**candidate)
                 stats.update(retry_attempted=True, retry_elapsed_seconds=round(time.monotonic()-started, 3))
-                valid = not _decode_failed(retry, retry_budget, duration) and _covers_audio(retry.segments, duration)
-                if failed and not valid:
+                if failed and (not valid or not retry.text.strip()):
                     raise RuntimeError('ASR shorter-window retry returned incomplete or repetitive output; partial text discarded')
-                if valid and (failed or sum(b-a for a,b in _missing_audio_ranges(path, frames, retry)) < missing_seconds):
-                    result = retry
+                if valid and not failed:
+                    retry = _fill_blank_extents(result, retry, duration)
+                if valid and (failed or sum(b-a for a,b in _missing_audio_ranges(waveform, retry)) < missing_seconds):
+                    raw.update(text=retry.text, segments=retry.segments, recovery='shorter_audio_windows')
                     stats['retry_recovered'] = True
-            return {'text': result.text, 'segments': result.segments, 'asr_observation':stats,
-                    **({'recovery':'shorter_audio_windows'} if stats['retry_recovered'] else {})}
+                elif missing_seconds >= 8.:
+                    raw['alignment_warning'] = 'Audible audio remained untranscribed after retry'
+            return raw
 
         return checkpoint(raw_path, recognize)
 
     def align_recognition(self, path, raw, duration, request_id, directory, *, origin=0., check=lambda: None):
         from mlx_audio.stt import load
         from audio_pipeline import InvalidWindowClocks, validate_result
+        from existing_alignment import aligner_language
         raw = dict(raw)
         if not raw.get('segments') and raw.get('text', '').strip():
             raw['segments'] = [dict(text=raw['text'], start=0, end=duration)]
         segments, languages = [], []
-        for index, item in enumerate(raw['segments']):
+        for index, item in enumerate(raw.get('segments') or ()):
             check()
             if not item['text'].strip():
                 continue
             start, end = float(item['start']), float(item['end'])
-            if not 0 <= start < end <= duration + .05:
+            if not 0 <= start < end <= duration + .05 or start >= duration:
                 raise ValueError('Invalid Qwen audio extent')
+            read_start = max(0., min(start, duration))
+            read_end = min(end, duration)
             language = str(item.get('language') or '').lower()
             code = LANGUAGES.get(language, language)
             if code:
@@ -369,20 +459,27 @@ class QwenBackend:
             aligned_path = directory / ('alignment-' + request_id + '-' + str(index) + '.json')
             def align():
                 from audio_pipeline import SAMPLE_RATE, aligner_audio
+                begin = round((origin + read_start) * SAMPLE_RATE)
+                finish = round((origin + read_end) * SAMPLE_RATE)
+                if finish <= begin:
+                    raise ValueError('Invalid Qwen audio extent')
                 if self.aligner is None:
                     with contextlib.redirect_stdout(sys.stderr):
                         self.aligner = load(self.profile['align_model'])
-                waveform = aligner_audio(Path(path), round((origin + start) * SAMPLE_RATE), round((origin + end) * SAMPLE_RATE))
+                waveform = aligner_audio(Path(path), begin, finish)
                 with contextlib.redirect_stdout(sys.stderr):
-                    result = self.aligner.generate(audio=waveform, text=item['text'], language=language)
+                    result = self.aligner.generate(audio=waveform, text=item['text'],
+                                                   language=aligner_language(language, item['text']))
                 values = getattr(result, 'items', result)
-                return [dict(word=value.text, start=float(value.start_time) + start,
-                             end=float(value.end_time) + start) for value in values]
+                return [dict(word=value.text, start=float(value.start_time) + read_start,
+                             end=float(value.end_time) + read_start) for value in values]
             # Failure retains the ASR checkpoint; explicit retry invokes only
             # the missing alignment, not the expensive recognition again.
             segment['words'] = checkpoint(aligned_path, align)
             segments.append(segment)
         value = {'segments': segments, 'language': languages[0] if len(set(languages)) == 1 else None}
+        if raw.get('alignment_warning') and not raw.get('asr_observation', {}).get('retry_deferred_to_alignment'):
+            value['alignment_warning'] = raw['alignment_warning']
         try:
             return validate_result(value, duration)
         except ValueError as error:
@@ -401,10 +498,277 @@ def _check_cancel(event):
         raise InterruptedError('Transcription cancelled')
 
 
-def _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check):
-    from dataclasses import asdict
-    from audio_pipeline import (SAMPLE_RATE, _digest, owned_segments, stitch_segments, normalize_word_clocks,
-                                validate_window_clocks, write_chunk)
+def _relative_speech(speech, chunk):
+    from bisect import bisect_right
+    first = bisect_right(speech, chunk.start_frame, key=lambda span: span[1])
+    last = bisect_right(speech, chunk.end_frame - 1, key=lambda span: span[0])
+    return [(max(a, chunk.start_frame) - chunk.start_frame, min(b, chunk.end_frame) - chunk.start_frame)
+            for a, b in speech[first:last]]
+
+
+def _uncovered_speech(chunk, speech, aligned):
+    """Subtract the union of aligned lexical word clocks from core VAD frames."""
+    from audio_pipeline import SAMPLE_RATE
+    clocks = sorted((round(w['start'] * SAMPLE_RATE), round(w['end'] * SAMPLE_RATE))
+                    for segment in aligned['segments'] for w in segment.get('words', ())
+                    if w['end'] > w['start'] and any(c.isalnum() for c in w['word']))
+    core_start = chunk.core_start_frame - chunk.start_frame
+    core_end = chunk.core_end_frame - chunk.start_frame
+    return _subtract_ranges(((max(core_start, a), min(core_end, b)) for a, b in speech), clocks)
+
+
+def _subtract_ranges(regions, covered):
+    """Subtract sorted intervals; allow overlapping observations in covered."""
+    gaps = []
+    i = 0
+    for cursor, end in regions:
+        while i < len(covered) and covered[i][0] < end and cursor < end:
+            start, stop = covered[i]
+            if start > cursor:
+                gaps.append((cursor, start))
+            cursor = max(cursor, stop)
+            if stop <= end:
+                i += 1
+        if cursor < end:
+            gaps.append((cursor, end))
+    return gaps
+
+
+def _significant_gaps(gaps, cumulative_seconds=12):
+    from audio_pipeline import SAMPLE_RATE
+    return (any(b-a >= 8 * SAMPLE_RATE for a, b in gaps) or
+            sum(b-a for a, b in gaps) >= cumulative_seconds * SAMPLE_RATE)
+
+
+def _audible_gaps(gaps, samples):
+    from audio_pipeline import SAMPLE_RATE
+    audible = []
+    for a, b in gaps:
+        for start in range(a, b, SAMPLE_RATE):
+            end = min(b, start + SAMPLE_RATE)
+            block = samples[start:end]
+            if (block * block).mean() >= .005 ** 2:
+                if audible and start == audible[-1][1]:
+                    audible[-1] = (audible[-1][0], end)
+                else:
+                    audible.append((start, end))
+    return audible
+
+
+@dataclass
+class _QwenWindow:
+    chunk: AudioChunk
+    key: str
+    speech: list
+    aligned: dict | None = None
+    gaps: list | None = None
+    warning: str | None = None
+    cumulative_gap_seconds: int = 12
+
+
+def _word_key(word):
+    return ''.join(c for c in word['word'].casefold() if c.isalnum())
+
+
+def _supported_word(word, left, right, audible):
+    """Confirm the retry clock fits a text gap and mainly covers audible core speech."""
+    from bisect import bisect_right
+    from audio_pipeline import SAMPLE_RATE, WORD_CLOCK_TOLERANCE
+
+    # Test original ownership before trimming boundary jitter. Trimming
+    # cannot transfer a word from context into this core.
+    if not left <= (word['start'] + word['end']) / 2 < right:
+        return None
+    start, end = max(left, word['start']), min(right, word['end'])
+    if (end <= start or start - word['start'] > WORD_CLOCK_TOLERANCE or
+            word['end'] - end > WORD_CLOCK_TOLERANCE):
+        return None
+    a, b = round(start * SAMPLE_RATE), round(end * SAMPLE_RATE)
+    i = bisect_right(audible, a, key=lambda gap: gap[1])
+    covered = 0
+    while i < len(audible) and audible[i][0] < b:
+        x, y = audible[i]
+        covered += min(b, y) - max(a, x)
+        i += 1
+    if b <= a or 2 * covered < b-a:
+        return None
+    return dict(word, start=start, end=end)
+
+
+def _merge_retry_segment(segment, retry_words, audible, start, end):
+    from difflib import SequenceMatcher
+    from audio_pipeline import _rebase_word_spans
+
+    words = segment.get('words') or []
+    if not words or not retry_words:
+        return segment
+    original_keys = [_word_key(w) for w in words]
+    retry_keys = [_word_key(w) for w in retry_words]
+    edits = SequenceMatcher(None, original_keys, retry_keys, autojunk=False).get_opcodes()
+    anchors, repairs, inserts = set(), {}, {}
+    for op, a, b, x, y in edits:
+        if op != 'equal':
+            continue
+        for i, j in zip(range(a, b), range(x, y)):
+            old, new = words[i], retry_words[j]
+            # Match both clock edges, as in sentence-level clock repair.
+            # A stretched retry word is not evidence for a missing phrase.
+            if new['end'] <= new['start'] or max(abs(old[k]-new[k]) for k in ('start', 'end')) > .24 + 1e-9:
+                continue
+            if old['end'] > old['start']:
+                anchors.add((i, j))
+                continue
+            if start <= old['start'] < end:
+                prior = repairs.get(i-1, words[i-1]) if i else None
+                left = max(start, prior['end']) if prior else start
+                right = min(end, words[i+1]['start']) if i+1 < len(words) else end
+                observed = _supported_word(new, left, right, audible)
+                if observed:
+                    repairs[i] = dict(old, start=observed['start'], end=observed['end'])
+
+    for op, i, _, x, y in edits:
+        if op != 'insert':
+            continue
+        # Interior gaps have an anchor on each side. At a window edge,
+        # require two consecutive anchors on the side with existing text.
+        before = (i-1, x-1) in anchors
+        after = (i, y) in anchors
+        if not ((before and after) or (i == 0 and after and (i+1, y+1) in anchors) or
+                (i == len(words) and before and (i-2, x-2) in anchors)):
+            continue
+        span = retry_keys[x:y]
+        if span == original_keys[max(0, i-len(span)):i] or span == original_keys[i:i+len(span)]:
+            continue
+        left = max(start, repairs.get(i-1, words[i-1])['end']) if i else start
+        right = min(end, repairs.get(i, words[i])['start']) if i < len(words) else end
+        extra = []
+        for word in retry_words[x:y]:
+            observed = _supported_word(word, left, right, audible)
+            if observed is None:
+                break
+            extra.append(observed)
+            left = observed['end']
+        if len(extra) < y-x:
+            continue
+        # Word binding attaches separators to the preceding word. Preserve
+        # spacing at a splice even if the first pass ended at this anchor.
+        if before and not words[i-1]['word'][-1:].isspace():
+            separator = re.search(r'\s+$', retry_words[x-1]['word'])
+            if separator:
+                extra[0]['word'] = separator.group() + extra[0]['word']
+        if i and re.search(r'[a-zA-Z0-9]$', words[i-1]['word']) and re.match(r'[a-zA-Z0-9]', extra[0]['word']):
+            extra[0]['word'] = ' ' + extra[0]['word']
+        if i < len(words) and re.search(r'[a-zA-Z0-9]$', extra[-1]['word']) and re.match(r'[a-zA-Z0-9]', words[i]['word']):
+            extra[-1]['word'] += ' '
+        inserts[i] = extra
+
+    if not repairs and not inserts:
+        return segment
+    merged = []
+    for i, word in enumerate(words):
+        merged.extend(inserts.get(i, ()))
+        merged.append(dict(repairs.get(i, word)))
+    merged.extend(inserts.get(len(words), ()))
+    _rebase_word_spans(merged)
+    return dict(segment, text=''.join(w['word'] for w in merged), words=merged)
+
+
+def _merge_vad_retry(window, retry, audible):
+    from audio_pipeline import SAMPLE_RATE
+
+    first, chunk = window.aligned, window.chunk
+    core_start = (chunk.core_start_frame - chunk.start_frame) / SAMPLE_RATE
+    core_end = (chunk.core_end_frame - chunk.start_frame) / SAMPLE_RATE
+    segments = first['segments']
+    updated = []
+    for i, segment in enumerate(segments):
+        start, end = max(core_start, segment['start']), min(core_end, segment['end'])
+        if i:
+            start = max(start, segments[i-1]['end'])
+        if i+1 < len(segments):
+            end = min(end, segments[i+1]['start'])
+        # An untimed retry extent cannot anchor words on its two sides.
+        if any(not s.get('words') and s['start'] < end and s['end'] > start for s in retry['segments']):
+            updated.append(segment)
+            continue
+        words = [w for s in retry['segments'] for w in s.get('words', ())
+                 if start <= w['start'] <= w['end'] <= end]
+        updated.append(_merge_retry_segment(segment, words, audible, start, end))
+
+    # Outside every nonempty first-pass extent (including an entirely empty
+    # decode), each new word needs its own clock and audible core speech.
+    blank = _subtract_ranges([(core_start, core_end)], [(s['start'], s['end']) for s in segments])
+    for start, end in blank:
+        for segment in retry['segments']:
+            added = []
+            for word in segment.get('words', ()):
+                supported = _supported_word(word, start, end, audible)
+                if supported:
+                    added.append(supported)
+                    start = supported['end']
+                elif added:
+                    updated.append(_recovered_segment(segment, added))
+                    added = []
+            if added:
+                updated.append(_recovered_segment(segment, added))
+    return dict(first, language=first.get('language') if segments else retry.get('language'),
+                segments=sorted(updated, key=lambda s: s['start']))
+
+
+def _recovered_segment(source, words):
+    from audio_pipeline import trim_word_edges
+    words = trim_word_edges(words)
+    return dict(source, words=words, text=''.join(w['word'] for w in words),
+                start=words[0]['start'], end=words[-1]['end'])
+
+
+def _retry_vad_gaps(backend, audio, pending, total, recognition, alignment, check):
+    """Use the second observation to fill supported gaps in the first-pass text."""
+    from audio_pipeline import aligner_audio, validate_window_clocks
+
+    # Batch the two model passes to keep only one MLX model resident at a time.
+    backend.release('aligner')
+    candidates = []
+    try:
+        for window in pending:
+            check()
+            chunk, key = window.chunk, window.key
+            emit(phase='recognize', chunk=chunk.index+1, chunks=total)
+
+            def retry():
+                waveform = aligner_audio(audio, chunk.start_frame, chunk.end_frame)
+                return backend.retry_silence_windows(waveform, window.speech, key, recognition, check)
+            candidates.append(checkpoint(recognition / ('vad-retry-' + key + '.json'), retry))
+    finally:
+        backend.release('asr')
+
+    recovered_frames = 0
+    for window, candidate in zip(pending, candidates):
+        check()
+        window.warning = 'VAD-confirmed speech remained without word alignment after retry'
+        if candidate is None:
+            continue
+        chunk = window.chunk
+        emit(phase='align', chunk=chunk.index+1, chunks=total)
+        aligned = validate_window_clocks(lambda: backend.align_recognition(
+            audio, candidate, chunk.duration, 'vad-' + window.key, alignment,
+            origin=chunk.start, check=check), chunk)
+        samples = aligner_audio(audio, chunk.start_frame, chunk.end_frame)
+        audible = _audible_gaps(window.gaps, samples)
+        merged = _merge_vad_retry(window, aligned, audible)
+        gaps = _uncovered_speech(chunk, window.speech, merged)
+        gained = _subtract_ranges(audible, gaps)
+        if gained:
+            window.aligned = merged
+            recovered_frames += sum(b-a for a, b in gained)
+            if not _significant_gaps(_audible_gaps(gaps, samples), window.cumulative_gap_seconds):
+                window.warning = merged.get('alignment_warning')
+    return recovered_frames
+
+
+def _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check, speech):
+    from audio_pipeline import (SAMPLE_RATE, _digest, aligner_audio, owned_segments, stitch_segments,
+                                normalize_word_clocks, validate_window_clocks)
     from seam_recovery import recover_seam
 
     identity = _digest(backend.cache_key)
@@ -412,19 +776,19 @@ def _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check):
     alignment = directory / 'alignment' / identity
     recognition.mkdir(parents=True, exist_ok=True)
     alignment.mkdir(parents=True, exist_ok=True)
-    requests = [_digest(asdict(chunk)) for chunk in chunks]
+    windows = []
+    for chunk in chunks:
+        local = _relative_speech(speech, chunk)
+        windows.append(_QwenWindow(chunk, _digest([asdict(chunk), local]), local))
     try:
-        for index, (chunk, key) in enumerate(zip(chunks, requests), 1):
+        for index, window in enumerate(windows, 1):
             check()
+            chunk, key = window.chunk, window.key
             emit(phase='recognize', chunk=index, chunks=len(chunks))
-            if (recognition / ('recognition-' + key + '.json')).exists():
-                continue
-            window = directory / 'window.wav'
-            try:
-                write_chunk(audio, chunk, window)
-                backend.recognize_text(window, chunk.duration, key, recognition)
-            finally:
-                window.unlink(missing_ok=True)
+            if not (recognition / ('recognition-' + key + '.json')).exists():
+                waveform = aligner_audio(audio, chunk.start_frame, chunk.end_frame)
+                backend.recognize_text(waveform, chunk.duration, key, recognition, speech=window.speech, check=check)
+                del waveform
     finally:
         backend.release('asr')
 
@@ -432,9 +796,12 @@ def _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check):
     previous = None
     stats = dict(first_pass_chunks=0, first_pass_missing_seconds=0., first_pass_invalid_decode_chunks=0,
                  retry_chunks=0, retry_recovered_chunks=0,retry_elapsed_seconds=0.)
-    for index, (chunk, key) in enumerate(zip(chunks, requests), 1):
+    stats.update(vad_gap_retry_chunks=0, vad_gap_recovered_seconds=0.)
+    pending = []
+    for window in windows:
         check()
-        emit(phase='align', chunk=index, chunks=len(chunks))
+        chunk, key = window.chunk, window.key
+        emit(phase='align', chunk=chunk.index+1, chunks=len(chunks))
         raw = json.loads((recognition / ('recognition-' + key + '.json')).read_text())
         observation = raw.get('asr_observation')
         if observation:
@@ -448,6 +815,26 @@ def _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check):
         aligned = validate_window_clocks(
             lambda: backend.align_recognition(audio, raw, chunk.duration, key, alignment,
                                               origin=chunk.start, check=check), chunk)
+        window.aligned = aligned
+        window.warning = raw.get('alignment_warning') or aligned.get('alignment_warning')
+        gaps = _uncovered_speech(chunk, window.speech, aligned)
+        if observation and observation.get('retry_deferred_to_alignment'):
+            window.cumulative_gap_seconds = 8
+        if _significant_gaps(gaps, window.cumulative_gap_seconds):
+            samples = aligner_audio(audio, chunk.start_frame, chunk.end_frame)
+            if _significant_gaps(_audible_gaps(gaps, samples), window.cumulative_gap_seconds):
+                window.gaps = gaps
+                pending.append(window)
+            del samples
+
+    if pending:
+        stats['vad_gap_retry_chunks'] = len(pending)
+        gain = _retry_vad_gaps(backend, audio, pending, len(windows), recognition, alignment, check)
+        stats['vad_gap_recovered_seconds'] = round(gain / SAMPLE_RATE, 3)
+
+    for window in windows:
+        check()
+        chunk, aligned = window.chunk, window.aligned
         segments.extend(owned_segments(aligned, chunk, frames))
         if previous and chunk.index in hard_seams:
             words, observations = recover_seam(previous[0], previous[1], aligned, chunk)
@@ -462,11 +849,12 @@ def _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check):
         normalize_word_clocks(cue)
     stats['first_pass_missing_seconds'] = round(stats['first_pass_missing_seconds'], 3)
     stats['retry_elapsed_seconds'] = round(stats['retry_elapsed_seconds'], 3)
-    return {'segments': sentence_segments(output), 'language': language, 'seam_recovery': evidence, 'asr_metrics':stats}
+    return {'segments': sentence_segments(output), 'language': language, 'seam_recovery': evidence,
+            'asr_metrics': stats, 'alignment_warning': '; '.join(dict.fromkeys(w.warning for w in windows if w.warning)) or None}
 
 
 def _qwen_document(request, source, work, profile, speaker_count, backend, options):
-    from audio_pipeline import _directory, _wav_frames, plan_silence_chunks, prepare_audio, SAMPLE_RATE, VERSION
+    from audio_pipeline import _digest, _directory, _wav_frames, _silence_chunk_plan, prepare_audio, SAMPLE_RATE, VERSION
     from existing_alignment import repair_transcribed_clocks
     from transcript import make_document, save_document
 
@@ -484,57 +872,64 @@ def _qwen_document(request, source, work, profile, speaker_count, backend, optio
         else:
             save_document(source_identity, manifest)
         audio_files = options['audio_files']
-        audio = prepare_audio(source, directory, max_frames=options.get('max_decoded_frames'),
-                              audio_files=audio_files)
-        frames = _wav_frames(audio)
-        duration = frames / SAMPLE_RATE
-        expected = request.get('media_duration')
-        if expected is not None and (type(expected) not in (int, float) or not math.isfinite(expected) or expected <= 0):
-            raise ValueError('Invalid source media duration')
-        if expected is not None and abs(duration - expected) > max(3, expected * .005):
-            raise ValueError('Audio duration does not match the transcript source')
         try:
-            from audio_vad import speech_evidence
-            vad = speech_evidence(audio, source, directory, model=profile.get('vad_model'), check=check,
+            audio = prepare_audio(source, directory, max_frames=options.get('max_decoded_frames'),
                                   audio_files=audio_files)
-            chunks, hard_seams = plan_silence_chunks(frames, vad['speech_frames'],
-                options['chunk_seconds'], options['context_seconds'])
-            result = _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check)
-            result['chunking'] = dict(method='silero-silence-v1', chunks=len(chunks),
-                silence_cuts=len(chunks)-1-len(hard_seams), forced_cuts=len(hard_seams))
+            frames = _wav_frames(audio)
+            duration = frames / SAMPLE_RATE
+            expected = request.get('media_duration')
+            if expected is not None and (type(expected) not in (int, float) or not math.isfinite(expected) or expected <= 0):
+                raise ValueError('Invalid source media duration')
+            if expected is not None and abs(duration - expected) > max(3, expected * .005):
+                raise ValueError('Audio duration does not match the transcript source')
+            try:
+                from audio_vad import speech_evidence
+                vad = speech_evidence(audio, source, directory, model=profile.get('vad_model'), check=check,
+                                      audio_files=audio_files)
+                turns = None
+                if profile.get('segmentation'):
+                    from audio_speakers import diarize_recording, fuse_speakers
+                    turns = diarize_recording(audio, directory / 'speakers', profile['segmentation'], profile['embedding'],
+                        expected_speakers=speaker_count, check=check, audio_files=audio_files,
+                        progress=lambda index, total: emit(phase='speakers', chunk=index, chunks=total))
+                speech = vad['speech_frames']
+                chunks, hard_seams, speaker_cuts = _silence_chunk_plan(
+                    frames, speech, options['chunk_seconds'], options['context_seconds'], turns)
+                result = _qwen_stages(backend, audio, directory, chunks, frames, hard_seams, check, speech)
+                result['chunking'] = dict(method='silero-acoustic-v2' if turns else 'silero-silence-v2',
+                    chunks=len(chunks), silence_cuts=len(chunks)-1-len(hard_seams),
+                    forced_cuts=len(hard_seams), speaker_turn_cuts=speaker_cuts)
+                check()
+                document = make_document(result, request.get('title', '文字稿'), '')
+                document['media_duration'] = duration
+                clock_cache = directory / 'alignment' / _digest(backend.cache_key)
+                repair_transcribed_clocks(document, audio, clock_cache, profile.get('align_model'),
+                                           getattr(backend, 'aligner', None), check=check, audio_files=audio_files)
+            finally:
+                backend.release('aligner')
             check()
-            document = make_document(result, request.get('title', '文字稿'), '')
-            document['media_duration'] = duration
-            repair_transcribed_clocks(document, audio, directory, profile.get('align_model'),
-                                       getattr(backend, 'aligner', None), check=check, audio_files=audio_files)
+            document['provenance'] = dict(kind='local_asr', backend='qwen-mlx', model=Path(profile['asr_model']).name,
+                caption_method='asr', review_status='unreviewed', language_basis='asr_detected' if result.get('language') else 'unknown',
+                alignment_warning=result.get('alignment_warning'), source_sha256=request['sha256'],
+                speaker_method='unavailable', audio_pipeline=VERSION)
+            if 'chunking' in result:
+                document['provenance']['chunking'] = result['chunking']
+            if result.get('asr_metrics', {}).get('first_pass_chunks'):
+                document['provenance']['asr_metrics'] = result['asr_metrics']
+            if turns is not None:
+                cues = fuse_speakers(document['segments'], turns, check=check)
+                document['segments'] = cues
+                count = sum(bool(cue.get('speaker_id')) for cue in cues)
+                document['provenance'].update(speaker_method='recording-acoustic-v1', speaker_backend='sherpa-onnx',
+                    speaker_model='pyannote-segmentation-3.0 + 3dspeaker-eres2net + recording-clusters-v1',
+                    speaker_status=f'automatic_unreviewed:{count}/{len(cues)}')
+            check()
+            document = correct_verified_names(document, request.get('name_corrections'))
+            emit(phase='save')
+            save_document(document, work / 'result.json')
+            emit(phase='done')
         finally:
-            backend.release('aligner')
-        check()
-        document['provenance'] = dict(kind='local_asr', backend='qwen-mlx', model=Path(profile['asr_model']).name,
-            caption_method='asr', review_status='unreviewed', language_basis='asr_detected' if result.get('language') else 'unknown',
-            alignment_warning=result.get('alignment_warning'), source_sha256=request['sha256'],
-            speaker_method='unavailable', audio_pipeline=VERSION)
-        if 'chunking' in result:
-            document['provenance']['chunking'] = result['chunking']
-        if result.get('asr_metrics', {}).get('first_pass_chunks'):
-            document['provenance']['asr_metrics'] = result['asr_metrics']
-        if profile.get('segmentation'):
-            from audio_speakers import diarize_recording, fuse_speakers
-            turns = diarize_recording(audio, directory / 'speakers', profile['segmentation'], profile['embedding'],
-                expected_speakers=speaker_count, check=check, audio_files=audio_files,
-                progress=lambda index, total: emit(phase='speakers', chunk=index, chunks=total))
-            cues = fuse_speakers(document['segments'], turns, check=check)
-            document['segments'] = cues
-            count = sum(bool(cue.get('speaker_id')) for cue in cues)
-            document['provenance'].update(speaker_method='recording-acoustic-v1', speaker_backend='sherpa-onnx',
-                speaker_model='pyannote-segmentation-3.0 + 3dspeaker-eres2net + recording-clusters-v1',
-                speaker_status=f'automatic_unreviewed:{count}/{len(cues)}')
-        check()
-        document = correct_verified_names(document, request.get('name_corrections'))
-        emit(phase='save')
-        save_document(document, work / 'result.json')
-        audio_files.release_pcm()
-        emit(phase='done')
+            audio_files.release_pcm()
 
 
 def run(request, *, qwen_backend=None, pipeline_options=None):
@@ -619,16 +1014,15 @@ def main():
             pass
         if not finished.is_set():
             os.kill(os.getpid(), signal.SIGTERM)
-    if request.get('operation') != 'align_existing':
-        def terminate(_signal, _frame):
-            cancel.set()
-            raise InterruptedError('Transcription cancelled')
-        signal.signal(signal.SIGTERM, terminate)
+    def terminate(_signal, _frame):
+        cancel.set()
+        raise InterruptedError('Transcription cancelled')
+    signal.signal(signal.SIGTERM, terminate)
     threading.Thread(target=parent_closed, daemon=True).start()
     try:
         if request.get('operation') == 'align_existing':
             from existing_alignment import run_alignment
-            run_alignment(request)
+            run_alignment(request, check=lambda: _check_cancel(cancel))
         else:
             run(request, pipeline_options={'cancel_event': cancel})
     finally:

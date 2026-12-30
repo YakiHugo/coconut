@@ -5,8 +5,8 @@ import json
 import wave
 import types
 from pathlib import Path
-from unittest.mock import patch
-from existing_alignment import align_document, language_name, probe_alignment
+from unittest.mock import Mock, patch
+from existing_alignment import align_document, aligner_language, audio_aligner, language_name, probe_alignment
 
 
 class ExistingAlignmentTests(unittest.TestCase):
@@ -138,9 +138,83 @@ class ExistingAlignmentTests(unittest.TestCase):
         self.assertEqual(language_name('zh-CN'),'chinese')
         self.assertEqual(language_name('en_US'),'english')
         self.assertEqual(language_name('Chinese'),'chinese')
+
+    def test_aligner_selects_tokenizer_per_cue_for_mixed_or_cantonese_audio(self):
+        for language, text, expected in [
+            ('cantonese', 'OpenAI', 'chinese'), ('yue-HK', '香港', 'chinese'),
+            (None, '用 GPT-4o', 'chinese'), ('', '𠮷和 AI', 'chinese'), ('', 'AI、OpenAI', 'chinese'),
+            (None, 'GPT-4o', ''), ('ja', '東京', 'japanese'), ('en_US', 'AI 和 OpenAI', 'english'),
+        ]:
+            with self.subTest(language=language, text=text):
+                self.assertEqual(aligner_language(language, text), expected)
+
+    def test_mixed_text_retokenizes_cached_unknown_language_and_preserves_source_spans(self):
+        from audio_pipeline import SAMPLE_RATE, _digest
+        cue = dict(id='mix', start=0, end=3, text='试 AI、OpenAI 和 GPT-4o')
+        tokens = ['试', 'AI', 'OpenAI', '和', 'GPT', '4o']
+        model = Mock()
+        model.generate.return_value = types.SimpleNamespace(items=[
+            types.SimpleNamespace(text=token, start_time=i / 2, end_time=(i + 1) / 2)
+            for i, token in enumerate(tokens)])
+        stt = types.SimpleNamespace(load=Mock())
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('sys.modules', {'mlx_audio.stt': stt}), \
+                patch('audio_pipeline.aligner_audio', return_value='waveform'), patch('transcription.emit'):
+            cache = Path(tmp)
+            old_key = _digest([cue['start'], cue['end'], cue['text'], None, 0])
+            (cache / (old_key + '.json')).write_text('[]')
+            align = audio_aligner(cache/'audio.wav', 3 * SAMPLE_RATE, cache, 'model', None, model)
+            result = align_document({'segments': [cue]}, 3, align)
+            model.generate.assert_called_once_with(audio='waveform', text=cue['text'], language='chinese')
+            self.assertEqual(result['alignment_report']['aligned_cues'], 1)
+            words = result['document']['segments'][0]['words']
+            self.assertEqual(''.join(word['word'] for word in words), cue['text'])
+            for word in words:
+                self.assertEqual(cue['text'][word['text_start']:word['text_end']], word['word'])
+
     def test_probe_does_not_require_asr_or_speaker_models(self):
         with patch('importlib.util.find_spec',return_value=object()),patch('transcription.model_files') as models:
             self.assertTrue(probe_alignment({'align_model':'/local/align'})['available'])
             models.assert_called_once_with('/local/align')
+
+    def test_start_at_or_past_duration_rejected_and_aligner_clamps_empty_span(self):
+        from audio_pipeline import SAMPLE_RATE
+        for start, end in [(4.0, 4.01), (4.005, 4.015)]:
+            with self.subTest(start=start, end=end):
+                doc = copy.deepcopy(self.doc)
+                doc['segments'][0].update(start=start, end=end)
+                model = Mock()
+                result = align_document(doc, 4.0, model)
+                model.assert_not_called()
+                self.assertEqual(result['alignment_report']['cues'][0]['reason'], 'outside_audio')
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('audio_pipeline.aligner_audio', side_effect=AssertionError('must not read empty span')):
+            align = audio_aligner(Path(tmp) / 'audio.wav', 4 * SAMPLE_RATE, Path(tmp), 'model', 'en')
+            self.assertEqual(align({'start': 4.01, 'end': 4.02, 'text': 'Hello'}, padding=0), [])
+
+    def test_run_alignment_releases_pcm_link_on_error(self):
+        import hashlib, importlib.util, os
+        if os.name != 'posix' or not importlib.util.find_spec('av'):
+            self.skipTest('PCM cache requires PyAV on POSIX')
+        from existing_alignment import run_alignment
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source.wav'
+            with wave.open(str(source), 'wb') as stream:
+                stream.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+                stream.writeframes(b'\x01\x00' * 8000)
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            source = source.rename(root / (digest + '.media'))
+            shared = root / 'cache' / digest / 'audio.wav'
+            doc = {'segments': [dict(id='one', start=0., end=.9, text='Hello')]}
+            request = dict(input=str(source), sha256=digest, work=str(root / 'align'),
+                           document=doc, profile={'align_model': '/fixture'})
+            with patch.dict(os.environ, COCONUT_PCM_CACHE=str(root / 'cache')), \
+                    patch('existing_alignment.probe_alignment', return_value={'available': True}), \
+                    patch('existing_alignment.audio_aligner', return_value=lambda *_: (_ for _ in ()).throw(InterruptedError('cancelled'))), \
+                    patch('transcription.fingerprint', return_value='fixture'), \
+                    patch('transcription.emit'), patch('importlib.metadata.version', return_value='test'):
+                with self.assertRaises(InterruptedError):
+                    run_alignment(request)
+                self.assertEqual(shared.stat().st_nlink, 1)
 
 if __name__=='__main__':unittest.main()

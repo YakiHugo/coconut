@@ -111,5 +111,22 @@ class TranscriptBoundaryTests(unittest.TestCase):
   self.assertEqual(payload['llm_calls'],0)
   self.assertEqual(payload['cue_boundaries'][0]['kind'],'continue')
 
+ def test_comma_pause_lookup_matches_whitespace_and_closer_after_comma(self):
+  for suffix, advance in [(' ', 2), ('） ', 3)]:
+   text='我们过去很多年一直都在认真学习和观察这个行业的发展以及各种不同的选择，'+suffix+'然后我觉得新的项目值得继续研究。'
+   d=doc((text,'speaker-a'));p=text.index('，')
+   with self.subTest(suffix=suffix):
+    result=plan_boundaries(d,acoustic_evidence=evidence(d,[quiet('cue-0',p+advance)]))
+    self.assertEqual(len(result['marks']),1)
+    self.assertEqual(result['marks'][0]['at'],utf16_offset(text,p))
+    self.assertEqual(result['marks'][0]['mark'],'。')
+
+ def test_issues_sort_uses_cue_order_with_quotes_present(self):
+  long_clause='我们过去很多年一直都在认真学习和观察这个行业的发展以及各种不同的选择并且一直持续到今天的很多实践与总结'*3
+  d=doc(('他说：“引用”。','a'),(long_clause,'a'),(long_clause,'a'))
+  result=plan_boundaries(d)
+  ids=[item['cue_id'] for item in result['issues']]
+  self.assertEqual(ids,['cue-1','cue-2'])
+
 
 if __name__=='__main__':unittest.main()

@@ -126,14 +126,33 @@ def vtt_payload(value: str) -> tuple[str, str | None]:
 def parse_subtitles(text: str, extension: str) -> list[dict]:
     if extension == '.json3':
         source = json.loads(text)
+        if not isinstance(source, dict):
+            raise ValueError('Invalid json3 subtitle document')
+        events = source.get('events')
+        if events is None:
+            return []
+        if not isinstance(events, list):
+            raise ValueError('Invalid json3 events')
         segments = []
-        for event in source.get('events', []):
-            body = ''.join(s.get('utf8', '') for s in event.get('segs', []))
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            segs = event.get('segs')
+            if not isinstance(segs, list):
+                continue
+            body = ''.join(s.get('utf8', '') for s in segs if isinstance(s, dict) and isinstance(s.get('utf8'), str))
             if not body.strip():
                 continue
-            start = event['tStartMs'] / 1000
-            end = start + event.get('dDurationMs', 0) / 1000
+            start_ms = event.get('tStartMs')
+            if type(start_ms) not in (int, float) or not math.isfinite(start_ms) or start_ms < 0:
+                continue
+            duration_ms = event.get('dDurationMs', 0)
+            if type(duration_ms) not in (int, float) or not math.isfinite(duration_ms) or duration_ms < 0:
+                duration_ms = 0
+            start = start_ms / 1000
+            end = start + duration_ms / 1000
             segments.append({'start': start, 'end': end, 'text': body.strip()})
+        segments.sort(key=lambda item: (item['start'], item['end']))
         return segments
     if extension not in ('.vtt', '.srt'):
         raise ValueError(f'Unsupported subtitle format: {extension}')
@@ -319,8 +338,11 @@ def validate_video_url(url: str) -> None:
         if not re.fullmatch(r'/(?:[A-Za-z0-9_]{1,15}/status|i/status)/[0-9]{1,20}/?', path):
             raise ValueError('Provide one X/Twitter video post, not a profile or search')
     elif host in {'youtube.com', 'www.youtube.com', 'm.youtube.com'}:
-        video_id = parse_qs(parsed.query).get('v', [''])[0] if path == '/watch' else (path.split('/')[-1] if path.startswith('/shorts/') else '')
-        if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+        if path == '/watch':
+            video_id = parse_qs(parsed.query).get('v', [''])[0]
+            if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+                raise ValueError('Provide one YouTube video, not a playlist or channel')
+        elif not re.fullmatch(r'/shorts/[A-Za-z0-9_-]{11}/?', path):
             raise ValueError('Provide one YouTube video, not a playlist or channel')
     elif host == 'youtu.be':
         if not re.fullmatch(r'/[A-Za-z0-9_-]{11}/?', path):

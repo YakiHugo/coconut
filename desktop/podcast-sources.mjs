@@ -13,8 +13,7 @@ const ATOM='http://www.w3.org/2005/Atom',PODCAST='https://podcastindex.org/names
 const PODCAST_URIS=new Set([PODCAST,'https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md']);
 const FEED_TYPES=new Set(['application/rss+xml','application/atom+xml','application/xml','text/xml','text/plain','application/octet-stream']);
 const PAGE_TYPES=new Set([...FEED_TYPES,'text/html','application/xhtml+xml']);
-const SRT_TYPES=new Set(['application/x-subrip','application/srt','text/srt']);
-const TRANSCRIPT_TYPES=new Set(['text/vtt',...SRT_TYPES,'application/json']);
+const TRANSCRIPT_TYPES=new Set(['text/vtt','application/x-subrip','application/srt','text/srt','application/json']);
 const JSON_TYPES=new Set(['application/json','text/javascript','application/javascript']);
 const FEED_IDENTITIES=Symbol('bounded publisher identity index');
 const FEED_SNAPSHOT_LIMITS=Object.freeze({entries:2,ttlMs:60000,sourceBytes:16*1024*1024});
@@ -42,7 +41,7 @@ export function selectPublisherTranscript(episode) {
   if(!episode.language||episode.language_status!=='valid')return {status:'choice_required',reason:'episode_language_unknown'};
   const matching=available.filter(track=>!track.selection_conflict&&track.language_status==='valid'&&track.language===episode.language);
   if(!matching.length)return {status:'choice_required',reason:'no_exact_language'};
-  const rank=type=>type==='text/vtt'?0:SRT_TYPES.has(type)?1:2;
+  const rank=type=>type==='text/vtt'?0:['application/x-subrip','application/srt','text/srt'].includes(type)?1:2;
   const selected=[...matching].sort((a,b)=>rank(a.type)-rank(b.type))[0];
   return {status:'default',transcript_url:selected.url,language:selected.language,type:selected.type,language_source:selected.language_source};
 }
@@ -415,7 +414,12 @@ export function createPodcastSources({fetchResource=fetchPublic,now=Date.now,dow
     }
     const resource=await fetchResource(input.href,{signal,maxBytes:PODCAST_LIMITS.metadataBytes,types:PAGE_TYPES,inspectMedia:true,maxMediaBytes:PODCAST_LIMITS.mediaBytes});
     checkSignal(signal);
-    if(isMediaType(resource.type))return {kind:'media',title:small(decodeURIComponent(new URL(resource.url).pathname.split('/').pop()||'公开媒体')),feed_url:'',episodes:[],feeds:[],media:mediaItem(resource.url,resource.type,resource.length,resource.url),warnings:['仅获取了媒体响应头，尚未下载；没有文字稿，不会自动识别。媒体时长将在播放时由浏览器确认。']};
+    if(isMediaType(resource.type)){
+      const rawName=new URL(resource.url).pathname.split('/').pop()||'公开媒体';
+      let title=rawName;
+      try{title=decodeURIComponent(rawName);}catch{}
+      return {kind:'media',title:small(title)||'公开媒体',feed_url:'',episodes:[],feeds:[],media:mediaItem(resource.url,resource.type,resource.length,resource.url),warnings:['仅获取了媒体响应头，尚未下载；没有文字稿，不会自动识别。媒体时长将在播放时由浏览器确认。']};
+    }
     const text=textBody(resource);
     if(!['text/html','application/xhtml+xml'].includes(resource.type))return remember(parsePodcastFeed(text,resource.url),resource,ticket,signal);
     const feeds=publisherFeeds(text,resource.url);
@@ -492,10 +496,7 @@ export function createPodcastSources({fetchResource=fetchPublic,now=Date.now,dow
     }
     if(!transcript)throw new Error('所选文字稿不在此单集当前公开源中');
     if(transcript.selection_conflict)throw new Error('发布者对同一文字稿地址提供了冲突标注，请选择其他文字稿或先听原声');
-    // A feed and its file host can label the same SubRip format differently.
-    const formats=SRT_TYPES.has(transcript.type)?SRT_TYPES:[transcript.type];
-    const types=new Set([...formats,'text/plain','application/octet-stream']);
-    const resource=await fetchResource(transcript.url,{signal,maxBytes:PODCAST_LIMITS.transcriptBytes,types});
+    const resource=await fetchResource(transcript.url,{signal,maxBytes:PODCAST_LIMITS.transcriptBytes,types:new Set([transcript.type,'text/plain','application/octet-stream'])});
     const segments=parsePublisherTranscript(textBody(resource),transcript.type);
     const context=await getContext();
     const medium=episode.media[0];

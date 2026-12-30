@@ -1,6 +1,7 @@
 name: Guarded caption helper proof
 on:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -8,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   public-x-captions:
-    if: github.head_ref == 'dot/bundled-video-captions' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

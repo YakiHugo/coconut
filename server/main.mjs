@@ -19,7 +19,7 @@ export async function startService({env=process.env,config=serviceConfig(env),..
   const runtime=sourceTaskRuntime({...config,transcriber:options.transcriber});
   const started=await startDevelopmentBridge({...options,...runtime,host:config.host,port:config.port,ownerAccess,podcastSources,podcastProxy:null,sourceMediaBudget:config.sourceMediaBudget,
     taskDirectory:path.join(config.dataDirectory,'tasks'),libraryDirectory:path.join(config.dataDirectory,'library'),
-    captionPython:config.captionPython,readingPython:config.readingPython,reviewProvider:config.reviewProvider,reviewModel:config.reviewModel,sourceNetwork:config.network,startupMode:'service'});
+    captionPython:config.captionPython,readingPython:config.readingPython,asrPython:config.asrPython,reviewProvider:config.reviewProvider,reviewModel:config.reviewModel,sourceNetwork:config.network,startupMode:'service'});
   if(!started.library.enabled||!started.executor.enabled){await started.server.shutdown();throw Error('The service cannot open its library or task storage; existing data was preserved.');}
   return {...started,publicOrigin:config.publicOrigin||started.origin};
 }

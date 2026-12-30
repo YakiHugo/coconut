@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import {build} from 'esbuild';
 import {startDevelopmentBridge} from '../desktop/dev.mjs';
 import {transactionDouble} from './helpers/indexeddb-transaction-double.mjs';
-const require=createRequire(import.meta.url),provider=require('../reader/storage-provider.js'),canonical=require('../reader/canonical-library.js'),pipeline=require('../reader/library-store.js'),core=require('../reader/core.js'),idb=require('../reader/indexeddb-document-adapter.js');
+const require=createRequire(import.meta.url),provider=require('../reader/storage-provider.js'),canonical=require('../reader/canonical-library.js'),pipeline=require('../reader/library-store.js'),core=require('../reader/core.js');
 const compiled=await build({entryPoints:['frontend/app/store.ts'],bundle:true,format:'esm',platform:'node',write:false});
 const {createAppStore}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
 const doc={schema_version:1,title:'Fresh server source',language:'en',segments:[{id:'cue',start:0,end:1,text:'Authored offline source'}],notes:{},ai_answers:[]};
@@ -32,9 +32,13 @@ test('server unavailable fails explicitly, preserves legacy bytes, never writes 
 });
 test('existing IndexedDB rows and frozen marker are observed only, without import or modification',async t=>{
  const f=await fixture(t),engine=transactionDouble(),values=new Map(),legacy={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)};
- values.set('coconut-reader-v1',JSON.stringify({documents:[{...doc,key:'old-browser'}]}));const primitive=idb.create({indexedDB:engine.indexedDB,name:provider.NAME,getLegacyStorage:()=>legacy,validate:core.validate});assert.equal((await primitive.ready()).ok,true);
- engine.rows(provider.NAME).get('meta').set('canonical-migration',{state:'frozen',migrationId:'authored-unknown',epoch:'old-server'});const before=structuredClone(engine.rows(provider.NAME)),originalValues=[...values];engine.transactions.length=0;let storage;
- const result=await f.init({indexedDB:engine.indexedDB,getStorage:()=>legacy,onStorage:value=>{storage=value}});assert.equal(result.backend,'canonical');assert.equal(result.loaded.documents.length,0);assert.equal(result.retainedBrowserData,true);assert.deepEqual(engine.rows(provider.NAME),before);assert.deepEqual([...values],originalValues);assert.ok(engine.transactions.every(tx=>tx.mode==='readonly'));assert.equal((await storage.readRecovery()).stores.documents[0].value.payload.key,'old-browser');assert.equal((await f.get('/api/v1/library/catalog?protocolVersion=1')).entries.length,0);primitive.close();result.adapter.close();
+ values.set('coconut-reader-v1',JSON.stringify({documents:[{...doc,key:'old-browser'}]}));
+ engine.databases.set(provider.NAME,{version:1,stores:new Map([
+  ['meta',new Map([['canonical-migration',{state:'frozen',migrationId:'authored-unknown',epoch:'old-server'}]])],
+  ['documents',new Map([['old-browser',{key:'old-browser',payload:{...doc,key:'old-browser'}}]])]
+ ])});
+ const before=structuredClone(engine.rows(provider.NAME)),originalValues=[...values];engine.transactions.length=0;let storage;
+ const result=await f.init({indexedDB:engine.indexedDB,getStorage:()=>legacy,onStorage:value=>{storage=value}});assert.equal(result.backend,'canonical');assert.equal(result.loaded.documents.length,0);assert.equal(result.retainedBrowserData,true);assert.deepEqual(engine.rows(provider.NAME),before);assert.deepEqual([...values],originalValues);assert.ok(engine.transactions.every(tx=>tx.mode==='readonly'));assert.equal((await storage.readRecovery()).stores.documents[0].value.payload.key,'old-browser');assert.equal((await f.get('/api/v1/library/catalog?protocolVersion=1')).entries.length,0);result.adapter.close();
 });
 test('two current clients retain CAS conflict protection and stable empty binding',async t=>{
  const f=await fixture(t),a=await f.init(),b=await f.init(),key='shared';const change=value=>[{key,identity:{...doc,key,title:value},kind:'update',generation:1}];

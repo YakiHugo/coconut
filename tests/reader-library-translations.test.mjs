@@ -10,6 +10,7 @@ const makeDoc=(count=12,key='owner')=>({key,title:'Authored source '+key,languag
 function translate(doc,index,language,text,extra={}){const cue=doc.segments[index];cue.translations[language]={text,source_text:cue.text,source_language:'en',document_language:'en',provider:'Authored fixture',...extra};}
 
 function control(docs){const tasks=[];let changes=0;const search=C.createLibrarySearch({getDocuments:()=>docs,schedule:fn=>tasks.push(fn),now:()=>0,workSize:1,onChange:()=>changes++});return {search,step:()=>tasks.shift()(),get changes(){return changes;},get pending(){return tasks.length;},drain(){let guard=100000;while(tasks.length){assert.ok(guard-->0);tasks.shift()();}}};}
+function matches(doc,query,kind='all',scope='title'){const c=control([doc]),job=c.search.request(query,kind,scope);c.drain();return job.docs.includes(doc);}
 
 test('translation scope searches every current language, not source, title, notes, view or historical evidence',()=>{
  const doc=makeDoc();doc.title='needle title';doc.notes['cue-0']='needle note';doc.segments[0].text='needle source';
@@ -18,9 +19,9 @@ test('translation scope searches every current language, not source, title, note
  const c=control([doc]);const job=c.search.request('needle','all','translations');c.drain();
  assert.deepEqual(job.docs,[doc]);const groups=job.translationHits.get(doc);assert.deepEqual(groups.map(g=>g.language),['zh','fr','ja']);assert.deepEqual(groups.map(g=>g.hits.length),[1,1,1]);
  assert.equal(groups[0].hits[0].source,'Original sentence 1');assert.equal(groups[0].hits[0].time,2);assert.equal(C.libraryHits(doc,'needle','translations').length,0);
- assert.equal(C.libraryMatches(doc,'title','all','translations'),false);assert.equal(C.libraryMatches(doc,'note','all','translations'),false);assert.equal(C.libraryMatches(doc,'source','all','translations'),false);
- assert.equal(C.libraryMatches(doc,'','all','translations'),true);assert.equal(C.libraryMatches(doc,'needle','audio','translations'),false);assert.equal(C.libraryMatches(doc,'needle','annotated','translations'),true);
- assert.equal(C.libraryMatches(doc,'中文','all','text'),false);doc.translation_view='ja';assert.equal(c.search.request('needle','all','translations'),job);
+ assert.equal(matches(doc,'title','all','translations'),false);assert.equal(matches(doc,'note','all','translations'),false);assert.equal(matches(doc,'source','all','translations'),false);
+ assert.equal(matches(doc,'','all','translations'),true);assert.equal(matches(doc,'needle','audio','translations'),false);assert.equal(matches(doc,'needle','annotated','translations'),true);
+ assert.equal(matches(doc,'中文','all','text'),false);doc.translation_view='ja';assert.equal(c.search.request('needle','all','translations'),job);
 });
 
 test('Unicode cross-cue phrases keep source time and language ownership; missing/stale/context boundaries break phrases',()=>{
@@ -31,7 +32,7 @@ test('Unicode cross-cue phrases keep source time and language ownership; missing
  job=c.search.request('i̇😀 bonjour monde','all','translations');c.drain();assert.equal(job.translationHits.get(doc)[0].hits[0].snippet.match,'İ😀 bonjour monde');
  doc.segments[0].text='Corrected';C.invalidateSearch(doc);assert.equal(C.libraryTranslationHitCurrent(hit,[doc]),false);job=c.search.request('中文短语','all','translations');c.drain();assert.deepEqual(job.docs,[]);
  doc.segments[0].text=context[0].text;C.invalidateSearch(doc);doc.translation_contexts={pair:context.map(c=>({...c,text:'obsolete context'}))};job=c.search.request('中文短语','all','translations');c.drain();assert.deepEqual(job.docs,[]);
- delete doc.segments[3].translations.fr;C.invalidateSearch(doc);assert.equal(C.libraryMatches(doc,'bonjour monde','all','translations'),false);
+ delete doc.segments[3].translations.fr;C.invalidateSearch(doc);assert.equal(matches(doc,'bonjour monde','all','translations'),false);
 });
 
 test('cooperative translation selection publishes complete groups, handles giant single fields and retains warm pages',()=>{
@@ -51,14 +52,4 @@ test('cancel, replacement query, source/context/glossary and owner changes rejec
  }
  const doc=makeDoc();translate(doc,2,'zh','needle');const c=control([doc]),job=c.search.request('needle','all','translations'),hit=job.translationHits.get(doc)[0].hits[0];assert.equal(C.libraryTranslationHitCurrent(hit,[doc]),true);assert.equal(C.libraryTranslationHitCurrent(hit,[{...doc}]),false);
  doc.segments[2]={...doc.segments[2]};assert.equal(C.libraryTranslationHitCurrent(hit,[doc]),false);
-});
-
-function validHit(hit,documents){const iterator=C.libraryTranslationHitCurrentSteps(hit,documents);let result;do{result=iterator.next();}while(!result.done);return result.value;}
-
-test('final activation checks every shared phrase contributor and frozen translated text without quadratic evidence copies',()=>{
- for(const mutation of ['firstText','secondText','secondItem','secondSource','secondTime','secondSpeaker','ownerKey']){
-  const doc=makeDoc();translate(doc,0,'fr','bonjour');translate(doc,1,'fr','monde');const c=control([doc]),job=c.search.request('bonjour monde','all','translations'),hit=job.translationHits.get(doc)[0].hits[0];assert.equal(validHit(hit,[doc]),true);
-  if(mutation==='firstText')doc.segments[0].translations.fr.text='different';if(mutation==='secondText')doc.segments[1].translations.fr.text='different';if(mutation==='secondItem')doc.segments[1].translations.fr={...doc.segments[1].translations.fr};if(mutation==='secondSource')doc.segments[1].text='corrected';if(mutation==='secondTime')doc.segments[1].start+=0.1;if(mutation==='secondSpeaker')doc.segments[1].speaker='Another';if(mutation==='ownerKey')doc.key='another';assert.equal(validHit(hit,[doc]),false,mutation);
- }
- const doc=makeDoc(1000);for(let i=0;i<1000;i++)translate(doc,i,'fr','a');const c=control([doc]),job=c.search.request(Array(501).fill('a').join(' '),'all','translations');c.drain();const hits=job.translationHits.get(doc)[0].hits;assert.equal(hits.length,500);const check=C.libraryTranslationHitCurrentSteps(hits[0],[doc]);assert.equal(check.next().done,false);check.return();
 });

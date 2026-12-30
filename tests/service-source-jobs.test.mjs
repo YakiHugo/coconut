@@ -685,3 +685,20 @@ test('one remaining live slot cannot start half of a two-task acquisition',async
  await f.jobs.action(ids.at(-1),'cancel');
  assert.deepEqual((await f.acquire(data)).map(j=>j.kind),['download','captions']);
 });
+
+test('retry re-checks transcript presence and conflicting active jobs after async probes',async t=>{
+ let probes=0,entered=false,release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ const f=await fixture(t,{transcriber:{profile:{backend:'authored'},status:async()=>{if(++probes>1){entered=true;await gate;}return {available:true};},run:async()=>{throw Error('retry test');}}});
+ await saveFor(f,doc);
+ const job=await f.create('transcribe');
+ await until(()=>f.jobs.get(job.id),j=>j.state==='failed');
+ const retrying=f.jobs.action(job.id,'retry');
+ const rejected=assert.rejects(retrying,error=>error.status===409&&/已有文字稿/.test(error.message));
+ await until(async()=>entered,Boolean);
+ // Add a transcript while retry is awaiting transcriber.status().
+ commit(f.library,{...doc,segments:[{id:'a',start:0,end:1,text:'Added transcript'}]});
+ release();
+ await rejected;
+ assert.equal((await f.jobs.get(job.id)).state,'failed');
+});

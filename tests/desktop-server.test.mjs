@@ -132,3 +132,77 @@ test('HTTP ask keeps exact selection independent from a bounded question',async 
  const response=await fetch(origin+'/api/ask',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({...body,segments:[{id:'a',text}],exact_selection:exact})});
  assert.equal(response.status,200);const received=calls.find(call=>call[0]==='ask')[1];assert.equal(received.question,'Q');assert.deepEqual(received.exact_selection,exact);
 });
+
+test('SSE events evict slow backpressured clients cleanly and server allows long uploads',async t=>{
+ const listeners=new Set();
+ const sourceJobs={subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);},shutdown:async()=>{}};
+ const server=await startBridge({port:0,sourceJobs});
+ t.after(()=>server.shutdown());
+ assert.equal(server.requestTimeout,0);
+ assert.equal(server.headersTimeout,10000);
+ // Exercise backpressure and response error paths directly on the server request listener.
+ const {EventEmitter}=await import('node:events');
+ const port=server.address().port,origin=`http://127.0.0.1:${port}`;
+ let writes=0,ended=false,destroyed=false;
+ const req=Object.assign(new EventEmitter(),{method:'GET',url:'/api/v1/events',headers:{host:`127.0.0.1:${port}`,origin},socket:{remoteAddress:'127.0.0.1'}});
+ const res=Object.assign(new EventEmitter(),{
+  writableEnded:false,destroyed:false,
+  setHeader(){},writeHead(){},
+  write(){writes++;return writes===1;},
+  end(){ended=true;this.writableEnded=true;},
+  destroy(){destroyed=true;this.destroyed=true;},
+ });
+ server.emit('request',req,res);
+ assert.equal(writes,1);
+ for(const listener of listeners)listener({type:'source-job',key:'one'});
+ assert.equal(writes,2);
+ assert.equal(destroyed,true);
+ // Subsequent events must not attempt to write to the evicted stream.
+ for(const listener of listeners)listener({type:'source-job',key:'two'});
+ assert.equal(writes,2);
+ assert.equal(ended,false);
+ // A response 'error' event on an active SSE stream must be handled and evict it cleanly.
+ let errWrites=0,errDestroyed=false;
+ const errReq=Object.assign(new EventEmitter(),{method:'GET',url:'/api/v1/events',headers:{host:`127.0.0.1:${port}`,origin},socket:{remoteAddress:'127.0.0.1'}});
+ const errRes=Object.assign(new EventEmitter(),{
+  writableEnded:false,destroyed:false,
+  setHeader(){},writeHead(){},
+  write(){errWrites++;return true;},
+  end(){this.writableEnded=true;},
+  destroy(){errDestroyed=true;this.destroyed=true;},
+ });
+ server.emit('request',errReq,errRes);
+ assert.equal(errWrites,1);
+ errRes.emit('error',new Error('broken pipe'));
+ assert.equal(errDestroyed,true);
+ for(const listener of listeners)listener({type:'source-job',key:'three'});
+ assert.equal(errWrites,1);
+});
+
+test('explicit empty or null bridge overrides do not inherit ambient shell review or python env vars',async t=>{
+ const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-env-override-'));
+ t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const previous={
+  review:process.env.COCONUT_TRANSCRIPT_REVIEW_PROVIDER,
+  cleanup:process.env.COCONUT_CLEANUP_PYTHON,
+  reading:process.env.COCONUT_READING_PYTHON,
+  asr:process.env.COCONUT_ASR_PYTHON,
+ };
+ process.env.COCONUT_TRANSCRIPT_REVIEW_PROVIDER='kimi';
+ process.env.COCONUT_CLEANUP_PYTHON='/nonexistent/ambient-cleanup-python';
+ process.env.COCONUT_READING_PYTHON='/nonexistent/ambient-reading-python';
+ process.env.COCONUT_ASR_PYTHON='/nonexistent/ambient-asr-python';
+ t.after(()=>{
+  for(const [key,val] of [['COCONUT_TRANSCRIPT_REVIEW_PROVIDER',previous.review],['COCONUT_CLEANUP_PYTHON',previous.cleanup],['COCONUT_READING_PYTHON',previous.reading],['COCONUT_ASR_PYTHON',previous.asr]]){
+   if(val===undefined)delete process.env[key];else process.env[key]=val;
+  }
+ });
+ const server=await startBridge({port:0,libraryDirectory:path.join(dir,'library'),reviewProvider:'',readingPython:null});
+ t.after(()=>server.shutdown());
+ const origin=`http://127.0.0.1:${server.address().port}`;
+ const reviewCaps=await fetch(origin+'/api/v1/transcript-review/capabilities').then(r=>r.json());
+ assert.equal(reviewCaps.defaultProvider,'codex');
+ const readCaps=await fetch(origin+'/api/v1/readability/capabilities');
+ assert.equal(readCaps.status,503);
+});

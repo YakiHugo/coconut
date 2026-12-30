@@ -42,7 +42,7 @@ export async function createLibraryStore({directory,exclusiveWriter=false}={}){
     if(closed)throw libraryError('library_closed','Library is closed',503);
     if(transactionDepth)return body();
     db.exec('BEGIN IMMEDIATE');transactionDepth++;
-    try{const result=body();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}finally{transactionDepth--;}
+    try{const result=body();db.exec('COMMIT');return result;}catch(error){try{db.exec('ROLLBACK');}catch{}throw error;}finally{transactionDepth--;}
   };
   let epoch;
   const corrupt=()=>{throw libraryError('library_corrupt','Library records failed integrity checks; preserve the directory for recovery',503);};

@@ -242,6 +242,7 @@ export function createPublicFetcher({lookup = dnsLookup, request = (url,options,
                   complete=true;
                 }catch(error){if(error instanceof PublicSourceError)throw error;throw new PublicSourceError('SOURCE_TRANSFER','公开来源传输中断');}
               })(),{signal:combined});
+              body.on('error',()=>{});
               streamingBody=body;
               // The consumer may still be opening its file when upstream closes.
               res.once('error',()=>body.destroy(new PublicSourceError('SOURCE_TRANSFER','公开来源传输中断')));

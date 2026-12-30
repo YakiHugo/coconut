@@ -30,6 +30,27 @@ def source_link(url: str, seconds: float) -> str:
     return urlunparse(parsed._replace(query=urlencode(query), fragment=''))
 
 
+def _trim_word_edges(words):
+    trimmed = [dict(word) for word in words]
+    while trimmed:
+        trimmed[0]['word'] = trimmed[0]['word'].lstrip()
+        if trimmed[0]['word']:
+            break
+        trimmed.pop(0)
+    while trimmed:
+        trimmed[-1]['word'] = trimmed[-1]['word'].rstrip()
+        if trimmed[-1]['word']:
+            break
+        trimmed.pop()
+    offset = 0
+    for word in trimmed:
+        end = offset + len(word['word'])
+        if 'text_start' in word or 'text_end' in word:
+            word.update(text_start=offset, text_end=end)
+        offset = end
+    return trimmed
+
+
 def make_document(result: dict, title: str, source_url: str) -> dict:
     segments = []
     previous_start = -1.0
@@ -42,16 +63,23 @@ def make_document(result: dict, title: str, source_url: str) -> dict:
         if not isinstance(text, str):
             raise ValueError(f'Invalid text in segment {index + 1}')
         previous_start = start
-        if not text.strip():
+        stripped = text.strip()
+        if not stripped:
             continue
         speaker = segment.get('speaker')
         if 'speaker_scope' in segment and segment['speaker_scope'] not in ('chunk', 'recording'):
             raise ValueError(f'Invalid speaker scope in segment {index + 1}')
-        segments.append({'id': f'segment-{index + 1}', 'start': start, 'end': end,
-                         'text': text.strip(), 'speaker': speaker if isinstance(speaker, str) else None})
+        entry = {'id': f'segment-{index + 1}', 'start': start, 'end': end,
+                 'text': stripped, 'speaker': speaker if isinstance(speaker, str) else None}
         for key in ('speaker_id', 'speaker_scope', 'speaker_status', 'chunk_index', 'provider_speaker', 'boundary_status', 'alignment_status', 'timing_basis', 'words'):
             if key in segment:
-                segments[-1][key] = segment[key]
+                entry[key] = segment[key]
+        words = entry.get('words')
+        if isinstance(words, list) and words and all(isinstance(w, dict) and isinstance(w.get('word'), str) for w in words):
+            joined = ''.join(w['word'] for w in words)
+            if joined != stripped and joined.strip() == stripped:
+                entry['words'] = _trim_word_edges(words)
+        segments.append(entry)
     if not segments:
         raise ValueError('The transcript contains no text segments')
     return {'schema_version': 1, 'title': title, 'source_url': source_url,

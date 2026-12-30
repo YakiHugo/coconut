@@ -79,8 +79,6 @@ jobs:
           name: caption-helper-darwin-x64
           path: desktop/helper-build/darwin-x64
       - run: pnpm install --frozen-lockfile
-      - name: Install packaged-app acceptance tools without browser downloads
-        run: pnpm --filter . install --frozen-lockfile --ignore-scripts
       - name: Run the real Electron reader without model calls
         run: COCONUT_SMOKE_TEST=1 desktop/node_modules/.bin/electron desktop
       - name: Package and seal arm64 and x64 development apps without a signing identity

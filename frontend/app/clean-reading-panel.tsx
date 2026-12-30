@@ -7,7 +7,10 @@ const live=(job:Job|null)=>!!job&&['queued','running'].includes(job.state);
 const labels:Record<string,string>={queued:'等待整理',running:'正在整理',ready:'整理完成，等待保存',applied:'整理结果已保存',failed:'整理未完成',interrupted:'整理已中断',cancelled:'整理已取消'};
 const phases:Record<string,string>={rules:'口语规则',boundaries:'停顿与断句',fallback:'疑难片段',validate:'核对来源'};
 async function api(route:string,body?:unknown){const response=await fetch('/api/v1/clean-reading/'+route,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);
- const value=await response.json();if(!response.ok)throw Error(typeof value.error==='string'?value.error:'阅读整理未完成');return value;}
+ let value:any=null;try{value=await response.json();}catch{}
+ if(!response.ok)throw Error(typeof value?.error==='string'?value.error:value===null&&response.status?`阅读整理未完成（HTTP ${response.status}）`:'阅读整理未完成');
+ if(!value||typeof value!=='object')throw Error('阅读整理响应格式无效');
+ return value;}
 export function CleanReadingPanel({store,documentKey}:{store:AppStore;documentKey:string}){
  const [fallback,setFallback]=useState(false),[model,setModel]=useState(''),[job,setJob]=useState<Job|null>(null),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[activated,setActivated]=useState<string|null>(null),[loading,setLoading]=useState(false),[summary,setSummary]=useState<{edits?:number;marks?:number;breaks?:number;llmCalls?:number;issues?:number}|null>(null);
  const host=useRef<HTMLElement>(null),generation=useRef(0),owner=useRef(documentKey),applying=useRef(false);owner.current=documentKey;
@@ -18,7 +21,24 @@ export function CleanReadingPanel({store,documentKey}:{store:AppStore;documentKe
   void Promise.all([api('capabilities'),api('jobs?key='+encodeURIComponent(documentKey))]).then(([,result])=>{if(request===generation.current)setJob(result.jobs?.[0]||null);}).catch(error=>{if(request===generation.current)setMessage(error.message);}).finally(()=>{if(request===generation.current)setLoading(false);});
   return()=>{generation.current++;};
  },[documentKey,activated]);
- useEffect(()=>{if(!job||job.documentKey!==documentKey||!live(job))return;const request=generation.current,timer=setTimeout(()=>void api('jobs/'+job.id).then(value=>{if(request===generation.current)setJob(value.job);}).catch(error=>{if(request===generation.current)setMessage(error.message);}),1200);return()=>clearTimeout(timer);},[job,documentKey]);
+ useEffect(()=>{
+  if(!job||job.documentKey!==documentKey||!live(job))return;
+  const request=generation.current;
+  let active=true,timer:ReturnType<typeof setTimeout>;
+  const poll=async()=>{
+   try{
+    const value=await api('jobs/'+job.id);
+    if(active&&request===generation.current){setMessage('');setJob(value.job);}
+   }catch(error){
+    if(active&&request===generation.current){
+     setMessage(error instanceof Error?error.message:'暂时无法读取整理进度');
+     timer=setTimeout(()=>void poll(),5000);
+    }
+   }
+  };
+  timer=setTimeout(()=>void poll(),1200);
+  return()=>{active=false;clearTimeout(timer);};
+ },[job,documentKey]);
  async function apply(){
   if(!job||job.documentKey!==documentKey||!['ready','applied'].includes(job.state)||applying.current||blocked)return;
   const request=generation.current,active=job;applying.current=true;

@@ -12,6 +12,12 @@ __pycache__
 **/__pycache__
 tests
 benchmarks
+experiments
+frontend
+install.sh
+coconut
+pt
+models
 *.raw.json
 *.wav
 *.mp3

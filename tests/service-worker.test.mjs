@@ -79,3 +79,36 @@ test('existing text alignment uses explicit operation and independent probe with
  assert.throws(()=>runner.align({inputPath:'relative',workDirectory:data,document:{}}));
  assert.equal((await createTranscriber({}).alignmentStatus()).available,false);
 });
+
+test('transcriber spawns Python with allowlisted environment excluding owner token and API keys',async t=>{
+ const {transcriberEnvironment}=await import('../desktop/transcriber.mjs');
+ const filtered=transcriberEnvironment({
+  PATH:'/usr/bin:/bin',HOME:'/tmp/home',TMPDIR:'/tmp',LANG:'en_US.UTF-8',
+  COCONUT_VAD_MODEL:'/models/vad.onnx',MLX_METAL_DEBUG:'1',PYTORCH_ENABLE_MPS_FALLBACK:'1',
+  COCONUT_OWNER_TOKEN:'super-secret-owner-token',OPENAI_API_KEY:'sk-secret',ANTHROPIC_API_KEY:'ak-secret',HF_TOKEN:'hf_secret',
+ },{pcmCache:'/tmp/pcm',modelCache:'/tmp/models'});
+ assert.equal(filtered.PATH,'/usr/bin:/bin');
+ assert.equal(filtered.COCONUT_VAD_MODEL,'/models/vad.onnx');
+ assert.equal(filtered.MLX_METAL_DEBUG,'1');
+ assert.equal(filtered.PYTORCH_ENABLE_MPS_FALLBACK,'1');
+ assert.equal(filtered.COCONUT_PCM_CACHE,'/tmp/pcm');
+ assert.equal(filtered.HF_HOME,'/tmp/models');
+ assert.equal(filtered.HF_HUB_OFFLINE,'1');
+ assert.equal(filtered.TRANSFORMERS_OFFLINE,'1');
+ assert.equal(filtered.COCONUT_OWNER_TOKEN,undefined);
+ assert.equal(filtered.OPENAI_API_KEY,undefined);
+ assert.equal(filtered.ANTHROPIC_API_KEY,undefined);
+ assert.equal(filtered.HF_TOKEN,undefined);
+
+ const data=await directory(t),script=path.join(data,'env-check.py');
+ await writeFile(script,`import sys,json,os\nsys.stdin.readline()\nassert 'COCONUT_OWNER_TOKEN' not in os.environ\nassert 'OPENAI_API_KEY' not in os.environ\nassert os.environ.get('HF_HUB_OFFLINE')=='1'\nprint(json.dumps({'available':True}),flush=True)\n`);
+ const prevOwner=process.env.COCONUT_OWNER_TOKEN,prevApi=process.env.OPENAI_API_KEY;
+ process.env.COCONUT_OWNER_TOKEN='leaked-owner-token-value-1234567890';
+ process.env.OPENAI_API_KEY='leaked-api-key';
+ t.after(()=>{
+  if(prevOwner===undefined)delete process.env.COCONUT_OWNER_TOKEN;else process.env.COCONUT_OWNER_TOKEN=prevOwner;
+  if(prevApi===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prevApi;
+ });
+ const runner=createTranscriber({python,profile:{backend:'authored'},scriptPath:script});
+ assert.equal((await runner.status()).available,true);
+});

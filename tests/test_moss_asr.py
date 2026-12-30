@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 import wave
 
 import moss_asr
@@ -63,6 +63,9 @@ class MossRecipeTests(unittest.TestCase):
         self.runtime = patch('moss_asr.version', return_value='authored-runtime-v1')
         self.runtime.start()
         self.addCleanup(self.runtime.stop)
+        vad_config = patch.dict('os.environ', {'COCONUT_VAD_MODEL': str(self.root/'absent-vad.onnx')})
+        vad_config.start()
+        self.addCleanup(vad_config.stop)
 
     def run_recipe(self, model, **kwargs):
         with patch('moss_asr._load_model', return_value=model):
@@ -98,13 +101,96 @@ class MossRecipeTests(unittest.TestCase):
 
     def test_single_block_has_recording_scope_and_keeps_native_clocks(self):
         wav(self.source, 1)
-        result = self.run_recipe(AuthoredModel([generated('一段', start=.13, end=.82)]))
+        with patch('moss_asr.silero_model') as lookup:
+            result = self.run_recipe(AuthoredModel([generated('一段', start=.13, end=.82)]))
+            lookup.assert_not_called()
         cue = result['segments'][0]
         self.assertEqual((cue['start'], cue['end']), (.13, .82))
         self.assertEqual((cue['speaker'], cue['speaker_scope'], cue['speaker_status']),
                          ('S01', 'recording', 'native_recording'))
         self.assertEqual(result['pipeline']['recording_speaker_count'], 1)
         self.assertIsNone(result['language'])
+
+    def test_silence_and_fixed_plans_resume_their_own_disjoint_blocks(self):
+        model = AuthoredModel([generated(), generated()])
+        with patch('moss_asr.importlib.util.find_spec', return_value=object()), \
+                patch('moss_asr.silero_model', return_value=self.model/'vad.onnx'), \
+                patch('moss_asr.speech_evidence', return_value={'speech_frames': [[0, 9600], [19200, 32000]]}) as vad:
+            result = self.run_recipe(model)
+            vad.assert_called_once_with(self.source, self.source, self.work, model=self.model/'vad.onnx',
+                                        audio_files=ANY)
+        self.assertEqual([c['frames'] for c in model.calls], [14400, 17600])
+        self.assertEqual(b''.join(c['pcm'] for c in model.calls), b'\x01\x00' * 16000 + b'\x02\x00' * 16000)
+        self.assertEqual(result['segments'][1]['start'], .9)
+        self.assertEqual(json.loads((self.work/'manifest.json').read_text())['chunking'],
+                         {'method': 'silero-silence', 'cut_frames': [14400]})
+        with patch('moss_asr.importlib.util.find_spec', return_value=None):
+            with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                self.run_recipe(AuthoredModel([generated('固定一'), RuntimeError('interrupted')]))
+            fixed = self.run_recipe(AuthoredModel([generated('固定二')]))
+            self.assertEqual([c['reused'] for c in fixed['pipeline']['chunk_summaries']], [True, False])
+            self.assertEqual([s['text'] for s in fixed['segments']], ['固定一', '固定二'])
+            self.assertEqual(fixed['segments'][1]['start'], 1)
+        with patch('moss_asr.importlib.util.find_spec', return_value=object()), \
+                patch('moss_asr.silero_model', return_value=self.model/'vad.onnx'), \
+                patch('moss_asr.speech_evidence', return_value={'speech_frames': [[0, 9600], [19200, 32000]]}) as vad:
+            resumed = self.run_recipe(AuthoredModel([]))
+            self.assertEqual(result['segments'], resumed['segments'])
+            self.assertTrue(all(c['reused'] for c in resumed['pipeline']['chunk_summaries']))
+            vad.return_value = {'speech_frames': [[0, 11200], [20800, 32000]]}
+            moved = self.run_recipe(AuthoredModel([generated('新切点'), generated()]))
+            self.assertEqual(moved['segments'][1]['start'], 1)
+            self.assertFalse(any(c['reused'] for c in moved['pipeline']['chunk_summaries']))
+
+    def test_pre_vad_directory_starts_compatible_new_work_without_overwriting_old_blocks(self):
+        self.run_recipe(AuthoredModel([generated('旧一'), generated('旧二')]))
+        marker = self.work/'manifest.json'
+        legacy = json.loads(marker.read_text())
+        del legacy['chunking']
+        legacy['runtime']['adapter_sha256'] = 'a' * 64
+        legacy['runtime']['audio_pipeline_sha256'] = 'b' * 64
+        marker.write_text(json.dumps(legacy))
+        old_records = {}
+        for path in self.work.glob('native-*.json'):
+            record = json.loads(path.read_text())
+            record['identity']['manifest_sha256'] = moss_asr._digest(legacy)
+            path.write_text(json.dumps(record))
+            old_records[path] = path.read_bytes()
+        fresh = self.run_recipe(AuthoredModel([generated('新一'), generated('新二')]))
+        self.assertFalse(any(c['reused'] for c in fresh['pipeline']['chunk_summaries']))
+        resumed = self.run_recipe(AuthoredModel([]))
+        self.assertEqual([s['text'] for s in resumed['segments']], ['新一', '新二'])
+        self.assertTrue(all(c['reused'] for c in resumed['pipeline']['chunk_summaries']))
+        self.assertEqual(json.loads(marker.read_text()), legacy)
+        for path, contents in old_records.items():
+            self.assertEqual(path.read_bytes(), contents)
+        cache, = self.work.glob('plans/*/native-00000.json')
+        record = json.loads(cache.read_text())
+        record['identity']['manifest_sha256'] = '0' * 64
+        cache.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, 'checkpoint identity differs'):
+            self.run_recipe(AuthoredModel([]))
+
+    def test_missing_silero_model_or_runtime_falls_back_to_fixed_blocks(self):
+        for runtime in [object(), None]:
+            with self.subTest(runtime_available=runtime is not None), \
+                    patch('moss_asr.importlib.util.find_spec', return_value=runtime), \
+                    patch('moss_asr.silero_model', side_effect=ValueError('missing model')), \
+                    patch('moss_asr.speech_evidence') as vad:
+                result = self.run_recipe(AuthoredModel([generated(), generated()]))
+                vad.assert_not_called()
+                self.assertEqual(result['pipeline']['chunking_method'], 'fixed')
+                self.assertEqual(result['segments'][1]['start'], 1)
+
+    def test_silence_plan_keeps_native_blocks_within_thirty_minutes(self):
+        frames = 1810 * 16000
+        with patch('moss_asr.importlib.util.find_spec', return_value=object()), \
+                patch('moss_asr.silero_model', return_value=self.model/'vad.onnx'), \
+                patch('moss_asr.speech_evidence', return_value={'speech_frames': [[0, frames]]}):
+            chunks, method = moss_asr._plan_blocks(self.source, self.source, self.work, frames, 1800)
+        self.assertEqual(method, 'silero-silence')
+        self.assertTrue(all(c.duration <= 1800 for c in chunks))
+        self.assertEqual(sum(c.end_frame - c.start_frame for c in chunks), frames)
 
     def test_hotwords_and_title_are_prompted_once_without_provider_merge(self):
         model = AuthoredModel([generated(), generated()])
@@ -154,7 +240,8 @@ class MossRecipeTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'interrupted'):
                     self.run_recipe(AuthoredModel([generated('旧一'), RuntimeError('interrupted')]))
             original = (self.work / 'native-00000.json').read_bytes()
-            self.assertTrue(shared.samefile(self.work / 'audio.wav'))
+            self.assertFalse((self.work / 'audio.wav').exists())
+            self.assertEqual(shared.stat().st_nlink, 1)
             with patch('audio_pipeline._prepare_audio_local', side_effect=AssertionError('second decode')):
                 result = self.run_recipe(AuthoredModel([generated('新一'), generated('新二')]))
                 self.assertEqual([s['text'] for s in result['segments']], ['新一', '新二'])
@@ -164,26 +251,6 @@ class MossRecipeTests(unittest.TestCase):
             self.assertEqual((self.work / 'native-00000.json').read_bytes(), original)
             self.assertEqual(moss_asr._file_digest(self.source), sha)
             self.assertEqual(shared.stat().st_nlink, 1)
-
-    def test_code_upgrade_cannot_bypass_manifest_or_source_options(self):
-        previous = {**moss_asr._runtime_identity(self.model), 'adapter_sha256': 'd' * 64}
-        with patch('moss_asr._runtime_identity', return_value=previous):
-            self.run_recipe(AuthoredModel([generated(), generated()]))
-        marker = self.work / 'manifest.json'
-        original = marker.read_bytes()
-        with self.assertRaisesRegex(ValueError, 'different input/options'):
-            self.run_recipe(AuthoredModel([]), title='changed')
-        self.run_recipe(AuthoredModel([generated(), generated()]))
-        self.assertEqual(marker.read_bytes(), original)
-        version_marker, = self.work.glob('versions/*/manifest.json')
-        version_marker.write_text('{}')
-        with self.assertRaisesRegex(ValueError, 'manifest identity differs'):
-            self.run_recipe(AuthoredModel([]))
-        damaged = json.loads(original)
-        damaged['runtime']['adapter_sha256'] = 'invalid'
-        marker.write_text(json.dumps(damaged))
-        with self.assertRaisesRegex(ValueError, 'different input/options'):
-            self.run_recipe(AuthoredModel([]))
 
     def test_exhausted_output_is_saved_but_not_a_complete_transcript(self):
         with self.assertRaisesRegex(ValueError, 'generation limit'):
@@ -295,6 +362,25 @@ class MossRecipeTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 moss_asr.run_moss_pipeline(self.source, model_path=self.model,
                     work_dir=self.work, **change)
+
+    def test_interrupted_error_preserves_checkpoints_without_marking_failed(self):
+        with self.assertRaises(InterruptedError):
+            self.run_recipe(AuthoredModel([generated('第一块'), InterruptedError('cancelled')]))
+        self.assertEqual(json.loads((self.work / 'native-00000.json').read_text())['status'], 'complete')
+        self.assertFalse((self.work / 'native-00001.json').exists())
+        # Cancellation after capture must preserve 'captured' rather than overwriting with 'failed'.
+        real_normalize = moss_asr.normalize_native
+        calls = 0
+        def cancel_on_second(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise InterruptedError('cancelled')
+            return real_normalize(*args, **kwargs)
+        with patch('moss_asr.normalize_native', side_effect=cancel_on_second):
+            with self.assertRaises(InterruptedError):
+                self.run_recipe(AuthoredModel([generated('第二块')]))
+        self.assertEqual(json.loads((self.work / 'native-00001.json').read_text())['status'], 'captured')
 
 
 class NativeValidationTests(unittest.TestCase):

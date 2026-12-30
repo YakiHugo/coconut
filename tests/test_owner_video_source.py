@@ -292,4 +292,39 @@ class NativeSourceTests(unittest.TestCase):
             self.assertEqual(source.network_options({'mode':'environment','environment':{'HTTP_PROXY':'http://upper.invalid:12','http_proxy':'http://lower.invalid:34','NO_PROXY':'example.com'}}),{'http':'http://lower.invalid:34','https':'http://lower.invalid:34','no':'example.com'})
         with self.assertRaises(source.StopProof):source.network_options({'mode':'environment','environment':{'HTTP_PROXY':'http://user:secret@proxy.invalid:12'}})
 
+    def test_non_dict_json_payloads_produce_clean_stop_outcomes(self):
+        # Case 1: videoData is null with error.trueCode=-403 and _riskdata_=null.
+        def null_video_data(request):
+            url = request.url
+            if '/video/' in url:
+                body = b'<script>window.__INITIAL_STATE__={"videoData":null,"error":{"trueCode":-403}};window._riskdata_=null;</script>'
+                return Response(io.BytesIO(body), url, {'Content-Length': str(len(body))})
+            return fixture(request)
+        with patch.object(RequestDirector, 'send', side_effect=null_video_data):
+            result = source.acquire_video(BILIBILI, 'en')
+        self.assertEqual(result['status'], 'access_restricted', result)
+        self.assertEqual(result['diagnostic']['reason'], 'login_required')
+
+        # Case 2: error/riskdata are null on webpage without crashing extraction.
+        state_with_null_error = {**STATE, 'error': None}
+        def null_error_page(request):
+            url = request.url
+            if '/video/' in url:
+                body = ('<script>window.__INITIAL_STATE__=' + json.dumps(state_with_null_error) + ';window._riskdata_=null;</script>').encode()
+                return Response(io.BytesIO(body), url, {'Content-Length': str(len(body))})
+            return fixture(request)
+        with patch.object(RequestDirector, 'send', side_effect=null_error_page):
+            result = source.acquire_video(BILIBILI, 'en')
+        self.assertNotIn('status', result, result)
+        self.assertIn(b'Authored original fixture.', result['bytes'])
+
+        # Case 3: /x/web-interface/nav returning code=-101 with data=null raises StopProof('login_required').
+        nav_url = 'https://api.bilibili.com/x/web-interface/nav'
+        nav_body = b'{"code":-101,"data":null}'
+        with source.OwnerVideoDL(BILIBILI) as dl, \
+                patch.object(RequestDirector, 'send', return_value=Response(io.BytesIO(nav_body), nav_url, {'Content-Length': str(len(nav_body))})):
+            with self.assertRaises(source.StopProof) as raised:
+                dl.urlopen(nav_url)
+            self.assertEqual(raised.exception.outcome, 'login_required')
+
 if __name__=='__main__':unittest.main()

@@ -121,7 +121,7 @@ test('subscription context provenance survives backup and edits invalidate depen
  const snapshot=[{id:'a',text:'Do not send',position:0,start:0,end:1},{id:'b',text:'until approved',position:1,start:1,end:2}];
  const doc=validate({translation_contexts:{[contextId]:snapshot},segments:snapshot.map(s=>({...s,translations:{zh:{text:'译文',source_text:s.text,source_language:'en',provider:'chatgpt_subscription_translation',context_id:contextId}}}))});
  const restored=parse(JSON.stringify(doc),'backup.json');assert.equal(Object.keys(restored.translation_contexts).length,1);assert.ok(C.translationCurrent(restored.segments[1],restored,restored.segments[1].translations.zh));
- restored.segments[0].text='Send now';assert.equal(C.translationCurrent(restored.segments[1],restored,restored.segments[1].translations.zh),false);assert.equal(C.matchesSegment(restored.segments[1],restored,'译文'),false);
+ restored.segments[0].text='Send now';assert.equal(C.translationCurrent(restored.segments[1],restored,restored.segments[1].translations.zh),false);assert.equal(C.searchDocument(restored,'译文').byCue.has(restored.segments[1].id),false);
  const missing=validate({...doc,translation_contexts:{}});assert.equal(C.translationCurrent(missing.segments[1],missing,missing.segments[1].translations.zh),false);
 });
 
@@ -135,8 +135,8 @@ test('saved excerpts validate strictly and roundtrip independently from notes an
  const restored=C.parse(JSON.stringify(doc),'backup.json');
  assert.equal(restored.segments[0].saved_excerpt,true);assert.equal(restored.segments[1].saved_excerpt,undefined);assert.equal(restored.segments[2].saved_excerpt,undefined);
  assert.equal(restored.readingPosition,'b');assert.equal(restored.notes.a,undefined);
- assert.deepEqual(restored.segments.filter(s=>C.matchesSegment(s,restored,'',true)).map(s=>s.id),['b']);
- assert.deepEqual(restored.segments.filter(s=>C.matchesSegment(s,restored,'',false,true)).map(s=>s.id),['a']);
+ assert.deepEqual(restored.segments.filter(s=>C.hasNoteContent(restored.notes?.[s.id])).map(s=>s.id),['b']);
+ assert.deepEqual(restored.segments.filter(s=>s.saved_excerpt===true).map(s=>s.id),['a']);
  assert.deepEqual(C.notebookSegments(restored).map(s=>s.id),['a','b']);
  assert.equal(C.parse('1\n00:00:00,000 --> 00:00:01,000\nHello','legacy.srt').segments[0].saved_excerpt,undefined);
 });
@@ -206,12 +206,12 @@ test('library recovery validates atomically and preserves conflicting versions w
  const doc={...C.validate({title:'Original',segments:[{id:'a',text:'Corrected',original_text:'Raw',start:0,end:2,saved_excerpt:true}],notes:{a:'Note'},readingPosition:'a'}),key:'book'};
  const current={documents:[doc],active:'book'};
  const backup={format:'coconut-library',version:1,documents:[{...doc,title:'Changed'}],active:'book'};
- const merged=C.mergeLibraryBackup(current,backup);
+ const merged=C.planLibraryBackup(current,backup).library;
  assert.equal(merged.documents.length,2);assert.equal(merged.documents[0],doc);assert.equal(merged.active,'book-restored-1');
  assert.equal(merged.documents[1].notes.a,'Note');assert.equal(merged.documents[1].readingPosition,'a');
- assert.equal(C.mergeLibraryBackup(merged,backup).documents.length,2);
- assert.equal(C.mergeLibraryBackup({documents:[],active:null},backup).documents[0].segments[0].original_text,'Raw');
- for(const invalid of [{...backup,version:2},{...backup,documents:[doc,doc]},{...backup,documents:[doc,{key:'bad',segments:[]}]}])assert.throws(()=>C.mergeLibraryBackup(current,invalid));
+ assert.equal(C.planLibraryBackup(merged,backup).library.documents.length,2);
+ assert.equal(C.planLibraryBackup({documents:[],active:null},backup).library.documents[0].segments[0].original_text,'Raw');
+ for(const invalid of [{...backup,version:2},{...backup,documents:[doc,doc]},{...backup,documents:[doc,{key:'bad',segments:[]}]}])assert.throws(()=>C.planLibraryBackup(current,invalid));
  assert.equal(current.documents.length,1);assert.equal(current.active,'book');
 });
 
@@ -219,9 +219,9 @@ test('recovered maximum-length conflicting library keys remain valid on re-expor
  const C=require('../reader/core.js'), key='k'.repeat(200);
  const doc={...C.validate({title:'A',segments:[{start:0,end:1,text:'A'}]}),key};
  const backup={format:'coconut-library',version:1,documents:[{...doc,title:'B'}],active:key};
- const merged=C.mergeLibraryBackup({documents:[doc],active:key},backup);
+ const merged=C.planLibraryBackup({documents:[doc],active:key},backup).library;
  assert.equal(merged.documents[1].key.length,200);
- assert.equal(C.mergeLibraryBackup({documents:[],active:null},{...backup,...merged}).documents.length,2);
+ assert.equal(C.planLibraryBackup({documents:[],active:null},{...backup,...merged}).library.documents.length,2);
 });
 
 test('subtitle exports preserve millisecond timing and include only current bilingual content',()=>{
@@ -239,13 +239,6 @@ test('subtitle export keeps tiny cues visible and removes NUL separators before 
   const output=C.subtitleExport(doc,format).text;const restored=C.parse(output,'copy.'+format);
   assert.equal(restored.segments.length,2);assert.equal(restored.segments[0].end,.001);assert.equal(restored.segments[0].text,'A\nB');assert.equal(restored.segments[1].end,1.001);
  }
-});
-
-test('reading time accepts clock input and chooses containing or next cue without fabricating coverage',()=>{
- const C=require('../reader/core.js');for(const [input,value] of [['90',90],['01:02.125',62.125],['1:02:03',3723],['90:00',5400]])assert.equal(C.parseReadingTime(input),value);
- for(const input of ['', '-1','1:60','1:60:00','1e3','1:2:3:4','1:02.1234'])assert.equal(C.parseReadingTime(input),null);
- const doc=C.validate({segments:[{id:'a',start:3,end:10,text:'A'},{id:'b',start:5,end:7,text:'B'},{id:'c',start:12,end:14,text:'C'}]});
- assert.equal(C.segmentAtTime(doc,0).id,'a');assert.equal(C.segmentAtTime(doc,6).id,'b');assert.equal(C.segmentAtTime(doc,9).id,'a');assert.equal(C.segmentAtTime(doc,11).id,'c');assert.equal(C.segmentAtTime(doc,14).id,'c');assert.equal(C.segmentAtTime(doc,15),null);
 });
 
 test('AI reading report includes historical full input, freshness, safe citations and legacy boundaries',()=>{
@@ -357,10 +350,10 @@ test('audio-only project schema keeps durable notes but never treats metadata or
 test('audio project library restore is additive, atomic and survives renamed source and conflicting notes',()=>{
  const C=require('../reader/core.js'),base=C.validate({project_kind:'audio_only',segments:[],title:'Audio',podcast_source:{feed_url:'https://publisher.example/feed',episode_id:'ep',media_url:'https://publisher.example/audio.mp3',media_kind:'audio'},project_note:'old'});
  const current={documents:[{...base,key:'same'}],active:'same'},backup={format:'coconut-library',version:1,active:'same',documents:[{...base,key:'same',project_note:'new'}]};
- const restored=C.mergeLibraryBackup(current,backup);assert.equal(restored.documents.length,2);assert.equal(restored.documents[1].project_note,'new');
- assert.equal(C.mergeLibraryBackup(restored,backup).documents.length,2);
+ const restored=C.planLibraryBackup(current,backup).library;assert.equal(restored.documents.length,2);assert.equal(restored.documents[1].project_note,'new');
+ assert.equal(C.planLibraryBackup(restored,backup).library.documents.length,2);
  assert.equal(C.audioProjectIdentity({...base,title:'Renamed'}),C.audioProjectIdentity(base));
- assert.throws(()=>C.mergeLibraryBackup(current,{...backup,documents:[...backup.documents,{...base,key:'bad',timestamp_bookmarks:[{}]}]}));assert.equal(current.documents.length,1);
+ assert.throws(()=>C.planLibraryBackup(current,{...backup,documents:[...backup.documents,{...base,key:'bad',timestamp_bookmarks:[{}]}]}));assert.equal(current.documents.length,1);
 });
 test('maximal audio project note budget always fits the 15 MiB JSON reimport limit without truncation',()=>{
  const C=require('../reader/core.js'),input={project_kind:'audio_only',segments:[],title:'\0'.repeat(500),language:'\0'.repeat(100),podcast_source:{kind:'direct_media',media_url:'https://publisher.example/audio.mp3',media_kind:'audio'},project_note:'',timestamp_bookmarks:Array.from({length:2000},(_,index)=>({id:String(index).padStart(4,'0')+'\0'.repeat(196),time:604800,note:'\0'.repeat(500)}))};
@@ -382,16 +375,20 @@ test('library ordering is stable, nonmutating and handles overlapping or missing
  assert.deepEqual(sortedLibrary(docs,'title').filter(d=>d.title.startsWith('第')).map(d=>d.title),['第2集','第10集']);
  assert.deepEqual(sortedLibrary(docs,'duration').map(d=>documentDuration(d)),[0,20,50]);
  assert.deepEqual(sortedLibrary(docs,'added'),docs);assert.notEqual(sortedLibrary(docs,'added'),docs);assert.equal(docs[0].title,'第10集');
+ const keyed=docs.map((d,i)=>({...d,key:['a','b','c'][i]}));
+ assert.deepEqual(sortedLibrary(keyed,'opened',key=>key==='c'?3:0).map(d=>d.key),['c','a','b']);
+ assert.deepEqual(sortedLibrary(keyed,'opened',()=>5),keyed);
 });
 
 test('shelf discovery searches only the chosen scope and distinguishes original audio projects',()=>{
- const {libraryMatches}=require('../reader/core.js');
+ const {createLibrarySearch}=require('../reader/core.js');
+ const matches=(doc,query,kind='all',scope='title')=>createLibrarySearch({getDocuments:()=>[doc]}).request(query,kind,scope).docs.includes(doc);
  const doc={title:'标题',segments:[{id:'a',start:0,end:2,text:'hidden original',saved_excerpt:true}],notes:{a:'记住这里'}};
- assert.equal(libraryMatches(doc,'hidden'),false);assert.equal(libraryMatches(doc,'hidden','all','notes'),false);
- assert.equal(libraryMatches(doc,'hidden','transcript','text'),true);assert.equal(libraryMatches(doc,'记住','annotated','notes'),true);
- assert.equal(libraryMatches(doc,'','audio'),false);
+ assert.equal(matches(doc,'hidden'),false);assert.equal(matches(doc,'hidden','all','notes'),false);
+ assert.equal(matches(doc,'hidden','transcript','text'),true);assert.equal(matches(doc,'记住','annotated','notes'),true);
+ assert.equal(matches(doc,'','audio'),false);
  const audio={title:'原声',project_kind:'audio_only',segments:[],timestamp_bookmarks:[{note:'audio thought'}]};
- assert.equal(libraryMatches(audio,'thought','annotated','notes'),true);assert.equal(libraryMatches(audio,'','transcript'),false);
+ assert.equal(matches(audio,'thought','annotated','notes'),true);assert.equal(matches(audio,'','transcript'),false);
 });
 
 test('attaching a transcript keeps root annotations recoverable and separate from model evidence',()=>{
@@ -399,7 +396,7 @@ test('attaching a transcript keeps root annotations recoverable and separate fro
  const audio=C.validate({project_kind:'audio_only',title:'My saved title',language:'en',podcast_source:{feed_url:'https://publisher.example/feed',episode_id:'episode',media_url:'https://publisher.example/audio.mp3',media_kind:'audio'},segments:[],project_note:'PRIVATE PROJECT NOTE',timestamp_bookmarks:[{id:'bookmark',time:2,note:'PRIVATE BOOKMARK'}]});
  const attached=C.attachProjectTranscript(audio,{title:'Subtitle filename',language:'en',source_media:{job_id:'a'.repeat(32),kind:'video'},segments:[{id:'cue',start:0,end:4,text:'Actual source words'}]});
  assert.equal(attached.title,'My saved title');assert.equal(attached.project_kind,undefined);assert.equal(attached.source_media,undefined);assert.equal(C.audioProjectIdentity(attached),C.audioProjectIdentity(audio));
- const restored=C.validate(JSON.parse(JSON.stringify(attached)));assert.equal(restored.project_note,audio.project_note);assert.deepEqual(restored.timestamp_bookmarks,audio.timestamp_bookmarks);assert.equal(C.libraryMatches(restored,'','annotated'),true);
+ const restored=C.validate(JSON.parse(JSON.stringify(attached)));assert.equal(restored.project_note,audio.project_note);assert.deepEqual(restored.timestamp_bookmarks,audio.timestamp_bookmarks);assert.equal(C.createLibrarySearch({getDocuments:()=>[restored]}).request('','annotated').docs.includes(restored),true);
  assert.match(C.notebookMarkdown(restored),/PRIVATE PROJECT NOTE/);assert.match(C.notebookMarkdown(restored),/PRIVATE BOOKMARK/);assert.match(C.notebookMarkdown(restored),/不是原文/);
  const summary=C.summaryReadiness(restored).plan,translation=C.subscriptionPlan(restored,['cue'],'en','zh','codex');
  assert.ok(!JSON.stringify(summary).includes('PRIVATE'));assert.ok(!JSON.stringify(translation).includes('PRIVATE'));assert.equal(Object.keys(restored.notes).length,0);

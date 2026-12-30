@@ -40,7 +40,9 @@ test('HTTP protocol requires reader origin, keeps resource upload separate, and 
  const uploaded=await fetch(origin+'/api/v1/readability/jobs/'+audioJob.id+'/media',{method:'POST',headers:{Origin:origin,'Content-Type':'application/octet-stream'},body:Buffer.from('authored-audio')});assert.equal(uploaded.status,200);
  const route=origin+'/api/v1/readability/jobs/'+audioJob.id+'/media',partial=await fetch(route,{headers:{Range:'bytes=2-6'}});assert.equal(partial.status,206);assert.equal(partial.headers.get('content-range'),'bytes 2-6/14');assert.equal(await partial.text(),'thore');
  const head=await fetch(route,{method:'HEAD'});assert.equal(head.headers.get('content-length'),'14');assert.equal((await head.arrayBuffer()).byteLength,0);
- assert.equal((await fetch(route,{headers:{Range:'bytes=99-100'}})).status,416);
+ const invalidRange=await fetch(route,{headers:{Range:'bytes=99-100'}});
+ assert.equal(invalidRange.status,416);
+ assert.equal(invalidRange.headers.get('content-range'),'bytes */14');
 });
 
 test('speaker processing can use verified saved media directly without a browser upload',async t=>{
@@ -68,4 +70,63 @@ test('speaker processing can use verified saved media directly without a browser
  await wait(()=>service.get(job.id).state==='ready');
  assert.equal(reads,3);
  await assert.rejects(service.create({...command,operation_id:randomUUID(),document:{...input,segments:[{...input.segments[0],text:'改稿'}]}}),/原稿已变化/);
+});
+
+test('speaker reruns pass only a bounded participant count to the local CLI', {skip:process.platform==='win32'},async t=>{
+ const f=await fixture(t),python=path.join(f.directory,'record-args.cjs');
+ await writeFile(python,`#!${process.execPath}
+const fs=require('node:fs');
+const args=process.argv.slice(2),input=args[3],output=args[args.indexOf('-o')+1];
+fs.writeFileSync(input+'.argv',JSON.stringify(args));
+fs.copyFileSync(input,output);
+`,{mode:0o700});
+ let canonical=document();
+ const service=await createReadabilityJobs({...f.options,python,libraryStore:{get:()=>({document:canonical})}});
+ t.after(()=>service.shutdown());
+ async function argumentsFor(doc,audio=true){
+  const job=await service.create({protocolVersion:1,operation_id:randomUUID(),document:doc,
+   ...(audio?{media:{identity:'audio:one',name:'one.wav',size:1}}:{})});
+  if(audio)await service.upload(job.id,stream(Buffer.from('a')));
+  await wait(()=>service.get(job.id).state==='ready');
+  const args=JSON.parse(await readFile(path.join(f.directory,job.id,'input.json.argv'),'utf8'));
+  const index=args.indexOf('--speaker-count');
+  return index<0?null:args[index+1];
+ }
+ for(const count of [1,32,0,33,1.5,'2']){
+  assert.equal(await argumentsFor({...document(),speaker_identity_evidence:{expected_speakers:count}}),
+   [1,32].includes(count)?String(count):null);
+ }
+ canonical={...document(),speaker_identity_evidence:{expected_speakers:3}};
+ assert.equal(await argumentsFor(document()),'3');
+ assert.equal(await argumentsFor({...document(),segments:[{...document().segments[0],text:'另一期节目'}]}),null);
+ assert.equal(await argumentsFor(canonical,false),null);
+});
+
+test('retry checks active document conflict and shutdown waits for in-flight upload before closing',async t=>{
+ let failOnce=true;
+ const f=await fixture(t,async({document:doc})=>{
+  if(failOnce){failOnce=false;throw Error('first failure');}
+  return {...doc,segments:doc.segments.map(c=>({...c,text:c.text+'。'}))};
+ });
+ const service=await createReadabilityJobs(f.options);
+ t.after(()=>service.shutdown());
+ const first=await service.create({protocolVersion:1,operation_id:randomUUID(),document:document()});
+ await wait(()=>service.get(first.id).state==='failed');
+ // Create a second active job on the same document (awaiting_media) and ensure retry of first is rejected with 409.
+ const active=await service.create({protocolVersion:1,operation_id:randomUUID(),document:document(),media:{identity:'media:two',name:'source.m4a',size:14}});
+ assert.equal(active.state,'awaiting_media');
+ await assert.rejects(service.action(first.id,'retry'),error=>error.status===409&&/已有整理任务/.test(error.message));
+ // Start an upload that yields a chunk, then trigger shutdown() mid-upload.
+ let releaseChunk;
+ const chunkGate=new Promise(resolve=>{releaseChunk=resolve;});
+ const slowStream=Object.assign(Readable.from((async function*(){
+  yield Buffer.from('authored');
+  await chunkGate;
+  yield Buffer.from('-audio');
+ })()),{headers:{'content-type':'application/octet-stream','content-length':'14'}});
+ const uploading=service.upload(active.id,slowStream);
+ const uploadRejected=assert.rejects(uploading,/已取消|已关闭/);
+ const stopping=service.shutdown();
+ releaseChunk();
+ await Promise.all([stopping,uploadRejected]);
 });

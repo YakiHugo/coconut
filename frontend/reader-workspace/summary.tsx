@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useRef,useState, type ReactNode} from 'react';
+import {ReaderDialog} from './controls';
 import type {ReaderCue,ReaderDocument} from './contracts';
 import {time} from './domain';
 type SummaryAnswer={answer:string;citations:string[];provider?:string;requested_model?:string;input_snapshot?:{segments:Array<{id:string;text:string}>};summary_process?:{batches?:number}};
@@ -7,7 +8,7 @@ export function ReaderSummary({doc,onNavigate,onReturn,onOpenSummary,selectedCue
  const core=(window as unknown as {Coconut:SummaryDomain}).Coconut,answer=core.latestSummary(doc),freshness=useMemo(()=>answer?core.summaryFreshness(answer,doc):'empty',[answer,doc]),readiness=useMemo(()=>core.summaryReadiness(doc),[doc]);
  const [download,setDownload]=useState<{url:string;name:string}|null>(null),[message,setMessage]=useState(''),link=useRef<HTMLAnchorElement>(null);
  const cues=useMemo(()=>new Map(doc.segments.map(cue=>[cue.id,cue])),[doc.segments]);
- useEffect(()=>{if(!download)return;link.current?.click();return()=>{const url=download.url;window.setTimeout(()=>URL.revokeObjectURL(url),60000);};},[download]);
+ useEffect(()=>{if(!download)return;link.current?.click();const url=download.url;window.setTimeout(()=>URL.revokeObjectURL(url),60000);},[download]);
  return <section className="rw-summary" aria-label="摘要阅读">
   <header className="rw-summary-heading">
    <h2>{answer?'内容摘要':'暂无摘要'}</h2>
@@ -30,7 +31,7 @@ export function ReaderSummary({doc,onNavigate,onReturn,onOpenSummary,selectedCue
      {cue.speaker&&<small>{cue.speaker}</small>}<p>{cue.text}</p>
     </section>:<p key={id}>引用 {id}：{cue?'当前原文依据未核实，请查看保存的历史原文。':'原片段已不存在，不能跳转到其他片段代替。'}</p>;
    })}{!answer.citations?.length&&<p>摘要未附引用。</p>}</nav>
-   <details className="rw-summary-provenance"><summary>摘要来源与导出</summary><p>{answer.provider||'未知提供商'}{answer.requested_model?' · '+answer.requested_model:''}{answer.summary_process?.batches&&answer.summary_process.batches>1?' · '+answer.summary_process.batches+' 批后汇总':''}</p><button onClick={()=>{try{setDownload({url:URL.createObjectURL(new Blob([core.summaryMarkdown(doc,answer)],{type:'text/markdown;charset=utf-8'})),name:doc.title.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g,'_')+'-summary.md'});setMessage('已发起摘要下载。');}catch{setMessage('摘要导出失败。');}}}>导出这份摘要</button></details>
+   <section className="rw-summary-provenance" aria-label="摘要来源与导出"><h3>摘要来源与导出</h3><p>{answer.provider||'未知提供商'}{answer.requested_model?' · '+answer.requested_model:''}{answer.summary_process?.batches&&answer.summary_process.batches>1?' · '+answer.summary_process.batches+' 批后汇总':''}</p><button onClick={()=>{try{setDownload({url:URL.createObjectURL(new Blob([core.summaryMarkdown(doc,answer)],{type:'text/markdown;charset=utf-8'})),name:doc.title.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g,'_')+'-summary.md'});setMessage('已发起摘要下载。');}catch{setMessage('摘要导出失败。');}}}>导出这份摘要</button></section>
    <SummaryEvidence answer={answer}/>
   </>:!readiness.ready&&<p>{readiness.reason}</p>}
   <a hidden ref={link} href={download?.url} download={download?.name}>下载摘要</a><p role="status">{message}</p>
@@ -53,7 +54,7 @@ function SummaryText({text,citations,onNavigate}:{text:string;citations:Set<stri
  })}</>;
 }
 function SummaryEvidence({answer}:{answer:SummaryAnswer}){
- // Fresh disclosures prevent queued native toggle events from opening a
+ // Fresh dialog ownership prevents stale state from opening on a
  // replacement answer. Historical evidence never substitutes the current draft.
  const [owner,setOwner]=useState({answer,generation:0});
  if(owner.answer!==answer){setOwner({answer,generation:owner.generation+1});return null;}
@@ -61,8 +62,13 @@ function SummaryEvidence({answer}:{answer:SummaryAnswer}){
 }
 function SummaryEvidenceContent({answer}:{answer:SummaryAnswer}){
  const [open,setOpen]=useState(false),cues=answer.input_snapshot?.segments||[];
- return <details className="rw-summary-evidence" open={open} onToggle={event=>setOpen(event.currentTarget.open)}><summary>查看摘要生成时保存的原文依据</summary>{open&&(cues.length?<>
-  <p>原文依据 · 共 {cues.length} 个片段 · 连续阅读</p>
-  {cues.map((cue,index)=><section key={index} data-summary-evidence-id={cue.id}><small>片段 {cue.id}</small><p style={{whiteSpace:'pre-wrap'}}>{cue.text}</p></section>)}
- </>:<p>此记录未保存完整发送原文，不能用当前稿替代历史依据。</p>)}</details>;
+ return <div className="rw-summary-evidence">
+  <button type="button" className="rw-summary-evidence-trigger" aria-haspopup="dialog" onClick={()=>setOpen(true)}>查看摘要生成时保存的原文依据</button>
+  <ReaderDialog open={open} title="摘要生成时保存的原文依据" onClose={()=>setOpen(false)}>
+   {open&&(cues.length?<>
+    <p>原文依据 · 共 {cues.length} 个片段 · 连续阅读</p>
+    {cues.map((cue,index)=><section key={index} data-summary-evidence-id={cue.id}><small>片段 {cue.id}</small><p style={{whiteSpace:'pre-wrap'}}>{cue.text}</p></section>)}
+   </> : <p>此记录未保存完整发送原文，不能用当前稿替代历史依据。</p>)}
+  </ReaderDialog>
+ </div>;
 }

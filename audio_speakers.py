@@ -142,7 +142,7 @@ def label_segments(segments, turns, decisions):
 def fuse_speakers(cues, turns, *, split=True, check=lambda: None):
     """Project the acoustic timeline through observed word clocks and safe cuts."""
     from bisect import bisect_left, bisect_right
-    from audio_pipeline import _rebase_word_spans
+    from audio_pipeline import trim_word_edges
     from transcript_boundaries import _lexeme_crosses
 
     terminal = re.compile(r'[.?!。？！…]["”’」』）)]*\s*$')
@@ -154,8 +154,17 @@ def fuse_speakers(cues, turns, *, split=True, check=lambda: None):
         ends.append(edge)
 
     def overlap(start, end, active):
-        return [(turn['speaker_id'], max(start, turn['start']), min(end, turn['end']))
-                for turn in active if turn['start'] < end and start < turn['end']]
+        by_voice = {}
+        for turn in active:
+            left, right = max(start, turn['start']), min(end, turn['end'])
+            if left >= right:
+                continue
+            ranges = by_voice.setdefault(turn['speaker_id'], [])
+            if ranges and left <= ranges[-1][1]:
+                ranges[-1] = (ranges[-1][0], max(right, ranges[-1][1]))
+            else:
+                ranges.append((left, right))
+        return [(voice, a, b) for voice, ranges in by_voice.items() for a, b in ranges]
 
     def assignment(cue, active):
         start, end = cue['start'], cue['end']
@@ -174,10 +183,12 @@ def fuse_speakers(cues, turns, *, split=True, check=lambda: None):
             return sum(max(0., min(b, y)-max(a, x)) for x, y in source)
         main = [(a, b) for key, a, b in spans if key == voice]
         if voice and not others:
-            aligned = (len(words) >= 3 and covered >= .60 * duration and sum(
-                speech_under(w['start'],w['end'],main) >= .65*(w['end']-w['start'])
-                for w in words) >= .90*len(words))
-            if covered >= .70*duration or aligned:
+            supported_words = sum(
+                speech_under(w['start'], w['end'], main) >= .65 * (w['end'] - w['start'])
+                for w in words)
+            short_reply = 1 <= len(words) <= 2 and supported_words == len(words)
+            aligned = len(words) >= 3 and covered >= .60 * duration and supported_words >= .90 * len(words)
+            if covered >= .70 * duration or short_reply or aligned:
                 status = 'automatic_unreviewed'
         elif voice and covered >= .85 * duration:
             competing = sum(b-a for a, b in others)
@@ -253,19 +264,29 @@ def fuse_speakers(cues, turns, *, split=True, check=lambda: None):
         if not cuts:
             result.append(whole)
             continue
-        for number, (left, right) in enumerate(zip([0, *cuts], [*cuts, len(words)])):
-            selected = [dict(w) for w in words[left:right]]
-            _rebase_word_spans(selected)
-            part = {**cue, 'id':cue['id'] if not number else f'{cue["id"]}-voice-{number}',
-                    'start':cue['start'] if not number else selected[0]['start'],
-                    'end':cue['end'] if right == len(words) else selected[-1]['end'],
-                    'text':''.join(w['word'] for w in selected), 'words':selected}
+        parts = []
+        for left, right in zip([0, *cuts], [*cuts, len(words)]):
+            selected = trim_word_edges(words[left:right])
+            if selected:
+                parts.append(selected)
+        if len(parts) <= 1:
+            result.append(whole)
+            continue
+        for number, selected in enumerate(parts):
+            start = cue['start'] if not number else max(cue['start'], min(cue['end'], selected[0]['start']))
+            end = cue['end'] if number == len(parts) - 1 else max(start, min(cue['end'], selected[-1]['end']))
+            if end < start:
+                end = start
+            part = {**cue, 'id': cue['id'] if not number else f'{cue["id"]}-voice-{number}',
+                    'start': start, 'end': end,
+                    'text': ''.join(w['word'] for w in selected), 'words': selected}
             result.append(assignment(part, active))
     return result
 
 
 def _global_clusters(samples, conflicts, expected_speakers, check, continuity=None, window_ids=None):
     """Cluster all recording-wide anchors once. Overlapping lanes cannot link."""
+    import heapq
     import numpy as np
 
     similarity, margin = .65, .08
@@ -275,7 +296,17 @@ def _global_clusters(samples, conflicts, expected_speakers, check, continuity=No
     vectors = np.asarray([samples[i][1] for i in anchors], dtype=np.float32)
     parents = list(range(len(anchors)))
     members = [{i} for i in anchors]
-    blocked = [set(conflicts.get(i, ())) for i in anchors]
+
+    def links(edges):
+        adjacent = [set() for _ in samples]
+        for index, others in edges.items():
+            for other in others:
+                adjacent[index].add(other)
+                adjacent[other].add(index)
+        return adjacent
+
+    cannot_link = links(conflicts)
+    blocked = [cannot_link[i].copy() for i in anchors]
     sums = vectors.copy()
     centers = vectors.copy()
     edges = []
@@ -295,13 +326,10 @@ def _global_clusters(samples, conflicts, expected_speakers, check, continuity=No
             i = parents[i]
         return i
 
-    for index, (_, a, b) in enumerate(sorted(set(edges))):
-        if index % 128 == 0:
-            check()
+    def merge(a, b):
         a, b = root(a), root(b)
-        if (a == b or members[a] & blocked[b] or members[b] & blocked[a] or
-                centers[a] @ centers[b] < similarity):
-            continue
+        if a == b or not members[a].isdisjoint(blocked[b]) or centers[a] @ centers[b] < similarity:
+            return False
         if len(members[a]) < len(members[b]):
             a, b = b, a
         parents[b] = a
@@ -309,8 +337,38 @@ def _global_clusters(samples, conflicts, expected_speakers, check, continuity=No
         blocked[a].update(blocked[b])
         sums[a] += sums[b]
         centers[a] = sums[a] / np.linalg.norm(sums[a])
+        return True
 
+    for index, (_, a, b) in enumerate(sorted(set(edges))):
+        if index % 128 == 0:
+            check()
+        merge(a, b)
+
+    # Dense islands can exhaust every anchor's nearest neighbours even when
+    # their centroids represent the same voice. Compare all remaining roots.
     groups = [i for i in range(len(anchors)) if parents[i] == i]
+    while len(groups) > 1:
+        group_centers = centers[groups]
+        nearest = {}
+        for position, group in enumerate(groups):
+            if position % 128 == 0:
+                check()
+            scores = group_centers @ centers[group]
+            scores[position] = -1
+            best_score = -1.
+            for candidate in np.flatnonzero(scores >= similarity):
+                other = groups[candidate]
+                if scores[candidate] > best_score and members[group].isdisjoint(blocked[other]):
+                    best_score = scores[candidate]
+                    nearest[group] = other
+        # Merge mutual best matches together, then recompute changed centres.
+        merged = False
+        for group, other in nearest.items():
+            if group < other and nearest.get(other) == group:
+                merged |= merge(group, other)
+        if not merged:
+            break
+        groups = [i for i in groups if parents[i] == i]
     support = {i: sum(samples[j][0] for j in members[i]) for i in groups}
     # A single long detection can be a mixed lane. On a recording with
     # enough clean speech, require evidence from two disjoint inference cores.
@@ -323,24 +381,74 @@ def _global_clusters(samples, conflicts, expected_speakers, check, continuity=No
         groups = groups[:expected_speakers]
     groups.sort(key=lambda i: min(members[i]))
     assignments = {index: group for group in groups for index in members[group]}
-    continuity = continuity or {}
-    for index, (_, vector) in enumerate(samples):
-        check()
-        if index in assignments:
-            continue
-        available = [group for group in groups if not members[group] & conflicts.get(index, set())]
-        supported = {assignments[i] for i in continuity.get(index, ()) if i in assignments}
-        if len(supported) == 1 and supported <= set(available):
-            group = next(iter(supported))
-        elif vector:
-            ranked = sorted(((float(centers[group] @ vector), group) for group in available), reverse=True)
-            if not ranked or ranked[0][0] < similarity or (len(ranked)>1 and ranked[0][0]-ranked[1][0]<margin):
-                continue
-            group = ranked[0][1]
-        else:
-            continue
+    continuity = links(continuity or {})
+
+    def assign(index, group):
         assignments[index] = group
         members[group].add(index)
+        blocked[group].update(cannot_link[index])
+
+    # Propose a whole hop from the same snapshot. Competing lanes with equal
+    # continuity evidence cannot win a voice by appearing earlier in the WAV.
+    frontier = {i for anchor in assignments for i in continuity[anchor] if i not in assignments}
+    while frontier:
+        check()
+        proposals = {}
+        for index in frontier:
+            supported = {assignments[i] for i in continuity[index] if i in assignments}
+            if len(supported) == 1:
+                group, = supported
+                if index not in blocked[group]:
+                    proposals[index] = group
+        frontier = set()
+        for index, group in proposals.items():
+            if any(proposals.get(other) == group for other in cannot_link[index]):
+                continue
+            assign(index, group)
+            frontier.update(continuity[index])
+        frontier.difference_update(assignments)
+
+    # Competing unanchored lanes bid by acoustic confidence. Re-rank a lane
+    # when a cannot-link removes a choice, including previously ambiguous bids.
+    bids = []
+    current = {}
+
+    def offer(index):
+        current.pop(index, None)
+        vector = samples[index][1]
+        if index in assignments or not vector:
+            return
+        ranked = sorted(((float(centers[g] @ vector), g) for g in groups if index not in blocked[g]),
+                        reverse=True)
+        if not ranked:
+            return
+        score, group = ranked[0]
+        lead = score - (ranked[1][0] if len(ranked) > 1 else -1.)
+        if score >= similarity and lead >= margin:
+            bid = (-score, -lead, group)
+            current[index] = bid
+            heapq.heappush(bids, (bid, index))
+
+    for index in range(len(samples)):
+        if index % 128 == 0:
+            check()
+        offer(index)
+    while bids:
+        check()
+        bid, index = heapq.heappop(bids)
+        # Identical evidence on overlapping lanes cannot break a tie.
+        if current.get(index) != bid or any(current.get(other) == bid for other in cannot_link[index]):
+            continue
+        del current[index]
+        assign(index, bid[2])
+        for other in cannot_link[index]:
+            previous = current.get(other)
+            offer(other)
+            if previous and previous != current.get(other):
+                # A changed bid can break a tie between two other lanes.
+                for peer in cannot_link[other]:
+                    if current.get(peer) == previous:
+                        heapq.heappush(bids, (previous, peer))
     names = {group: f'speaker-{i+1:04d}' for i, group in enumerate(groups)}
     return {index:names[group] for index, group in assignments.items()}
 
@@ -423,10 +531,11 @@ def _continuing_lanes(left, right, rate):
 
 def _acoustic_windows(audio, directory, segmentation, embedding, check, progress):
     import json
+    import wave
     import numpy as np
     import onnxruntime as ort
     import sherpa_onnx
-    from audio_pipeline import SAMPLE_RATE, aligner_audio, _wav_frames
+    from audio_pipeline import SAMPLE_RATE
     from transcript import save_document
 
     options = ort.SessionOptions()
@@ -442,46 +551,55 @@ def _acoustic_windows(audio, directory, segmentation, embedding, check, progress
     step = window * 4 // 5
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
         sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding), num_threads=2))
-    frames = _wav_frames(audio)
-    # A block checkpoint contains only runs and embeddings. Each model input is
-    # a ten-second tensor, including when the source runs for several hours.
-    core_windows = range(0, frames, step)
-    per_block = 24
-    blocks = (len(core_windows) + per_block - 1) // per_block
-    for block in range(blocks):
-        check()
-        progress(block+1, blocks)
-        cache = directory / f'activity-{block:05d}.json'
-        if cache.exists():
-            yield json.loads(cache.read_text())['windows']
-            continue
-        rows = []
-        for left in core_windows[block*per_block:(block+1)*per_block]:
+    with wave.open(str(audio), 'rb') as stream:
+        frames = stream.getnframes()
+        if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate(), stream.getcomptype()) != (
+                1, 2, SAMPLE_RATE, 'NONE') or not frames:
+            raise ValueError('Expected nonempty 16 kHz mono PCM16 audio')
+        # A block checkpoint contains only runs and embeddings. Each model input is
+        # a ten-second tensor, including when the source runs for several hours.
+        core_windows = range(0, frames, step)
+        per_block = 24
+        blocks = (len(core_windows) + per_block - 1) // per_block
+        for block in range(blocks):
             check()
-            right = min(frames, left+step)
-            origin = min(max(left - (window-step)//2, 0), max(0, frames - window))
-            waveform = aligner_audio(audio, origin, min(frames, origin+window))
-            model_input = np.pad(waveform, (0, window-len(waveform)))[None, None, :]
-            scores, = session.run(None, {session.get_inputs()[0].name:model_input})
-            full = list(_active_lanes(scores[0], origin, min(frames,origin+window), origin, hop, receptive_field))
-            owned = [(max(a,left),min(b,right),active) for a,b,active in full if a<right and left<b]
-            runs = list(_stable_activity(owned, left, right, SAMPLE_RATE))
-            compact = {}
-            for lane in {lane for _, _, active in runs for lane in active}:
-                slices = [waveform[a-origin:b-origin] for a, b, active in runs if active == (lane,)]
-                count = sum(len(value) for value in slices)
-                vector = None
-                if count >= .30 * SAMPLE_RATE:
-                    stream = extractor.create_stream()
-                    stream.accept_waveform(SAMPLE_RATE, np.concatenate(slices))
-                    stream.input_finished()
-                    if extractor.is_ready(stream):
-                        vector = unit_vector(list(extractor.compute(stream)))
-                compact[lane] = (count / SAMPLE_RATE, vector)
-            rows.append({'runs':runs,'samples':compact,'view':full})
-        check()
-        save_document({'windows':rows}, cache)
-        yield rows
+            progress(block+1, blocks)
+            cache = directory / f'activity-{block:05d}.json'
+            if cache.exists():
+                yield json.loads(cache.read_text())['windows']
+                continue
+            rows = []
+            for left in core_windows[block*per_block:(block+1)*per_block]:
+                check()
+                right = min(frames, left+step)
+                origin = min(max(left - (window-step)//2, 0), max(0, frames - window))
+                count = min(frames - origin, window)
+                stream.setpos(origin)
+                pcm = stream.readframes(count)
+                if len(pcm) != 2 * count:
+                    raise ValueError('Truncated audio chunk')
+                waveform = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.
+                model_input = np.pad(waveform, (0, window-len(waveform)))[None, None, :]
+                scores, = session.run(None, {session.get_inputs()[0].name:model_input})
+                full = list(_active_lanes(scores[0], origin, min(frames,origin+window), origin, hop, receptive_field))
+                owned = [(max(a,left),min(b,right),active) for a,b,active in full if a<right and left<b]
+                runs = list(_stable_activity(owned, left, right, SAMPLE_RATE))
+                compact = {}
+                for lane in {lane for _, _, active in runs for lane in active}:
+                    slices = [waveform[a-origin:b-origin] for a, b, active in runs if active == (lane,)]
+                    count = sum(len(value) for value in slices)
+                    vector = None
+                    if count >= .30 * SAMPLE_RATE:
+                        voice_stream = extractor.create_stream()
+                        voice_stream.accept_waveform(SAMPLE_RATE, np.concatenate(slices))
+                        voice_stream.input_finished()
+                        if extractor.is_ready(voice_stream):
+                            vector = unit_vector(list(extractor.compute(voice_stream)))
+                    compact[lane] = (count / SAMPLE_RATE, vector)
+                rows.append({'runs':runs,'samples':compact,'view':full})
+            check()
+            save_document({'windows':rows}, cache)
+            yield rows
 
 
 def diarize_recording(audio, directory, segmentation, embedding, *, expected_speakers=None,
@@ -498,7 +616,7 @@ def diarize_recording(audio, directory, segmentation, embedding, *, expected_spe
                 'pcm_sha256':(audio_files or AudioFiles()).digest(audio)}
     directory = Path(directory) / _digest(identity)
     directory.mkdir(parents=True, exist_ok=True)
-    target = directory / ('groups-' + _digest({'expected':expected_speakers, 'grouping':3}) + '.json')
+    target = directory / ('groups-' + _digest({'expected':expected_speakers, 'grouping':4}) + '.json')
     if target.exists():
         progress(1, 1)
         return json.loads(target.read_text())['turns']
@@ -578,7 +696,13 @@ class SherpaSpeakerBackend:
         import wave
         import numpy as np
         with wave.open(str(path), 'rb') as stream:
-            samples = np.frombuffer(stream.readframes(stream.getnframes()), dtype='<i2').astype('float32') / 32768
+            frames = stream.getnframes()
+            if (stream.getnchannels(), stream.getsampwidth(), stream.getcomptype()) != (1, 2, 'NONE') or not frames:
+                raise ValueError('Expected nonempty mono PCM16 audio')
+            pcm = stream.readframes(frames)
+            if len(pcm) != frames * 2:
+                raise ValueError('Truncated audio chunk')
+            samples = np.frombuffer(pcm, dtype='<i2').astype('float32') / 32768
             return self.analyze_samples(samples, stream.getframerate())
 
     def analyze_samples(self, samples, sample_rate):

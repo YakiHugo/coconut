@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import contextlib
 import copy
 import hashlib
+import importlib.util
 from importlib.metadata import version
 import json
 import math
@@ -21,8 +22,9 @@ from pathlib import Path
 import re
 import sys
 
-from audio_pipeline import (AudioFiles, _directory, _file_digest, _wav_frames, plan_chunks,
-                            prepare_audio, write_chunk)
+from audio_pipeline import (AudioFiles, SAMPLE_RATE, _directory, _file_digest, _wav_frames,
+                            plan_chunks, plan_silence_chunks, prepare_audio, write_chunk)
+from audio_vad import silero_model, speech_evidence
 from transcript import save_document
 
 VERSION = 'moss-native-disjoint-v1'
@@ -41,6 +43,19 @@ STRUCTURED = re.compile(
 def _digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                      allow_nan=False).encode()).hexdigest()
+
+
+def _work_options(manifest):
+    # Adapter revisions and silence cuts select a checkpoint set. The model,
+    # runtime packages, source and generation options still bind the work root.
+    options = dict(manifest)
+    options.pop('chunking', None)
+    runtime = dict(options['runtime'])
+    for field in ('adapter_sha256', 'audio_pipeline_sha256'):
+        digest = runtime.pop(field, None)
+        if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise ValueError('Invalid MOSS adapter identity')
+    return {**options, 'runtime': runtime}
 
 
 def _prompt(title, hotwords):
@@ -88,6 +103,23 @@ def _load_model(model_path):
 
 def _budget(duration):
     return min(65536, max(4096, math.ceil(duration * 16) + 1024))
+
+
+def _plan_blocks(audio, source, directory, frames, chunk_seconds, audio_files=None):
+    model = None
+    if frames > int(chunk_seconds * SAMPLE_RATE) and importlib.util.find_spec('onnxruntime') is not None:
+        try:
+            model = silero_model()
+        except ValueError:
+            pass
+    if model is None:
+        return plan_chunks(frames, chunk_seconds, 0), 'fixed'
+    speech = speech_evidence(audio, source, directory, model=model, audio_files=audio_files)['speech_frames']
+    chunks, _ = plan_silence_chunks(frames, speech, chunk_seconds, 0)
+    if any(chunk.duration > CHUNK_SECONDS for chunk in chunks):
+        # The planner may shift a cut or absorb a tail by up to 20 s.
+        chunks, _ = plan_silence_chunks(frames, speech, CHUNK_SECONDS - 20, 0)
+    return chunks, 'silero-silence'
 
 
 def normalize_native(raw_text, native_segments, duration, generation_tokens, budget):
@@ -151,33 +183,6 @@ def _capture(generated, budget, identity):
                 'prompt_tps', 'generation_tps')}}
 
 
-def _checkpoint_directory(directory, manifest):
-    """Keep fixed blocks from different code revisions isolated on upgrade."""
-    marker = directory / 'manifest.json'
-    if marker.exists():
-        previous = json.loads(marker.read_text())
-        if previous == manifest:
-            return directory
-        # Only code may change. Keep source, model, runtime and options binding
-        # the work root, and require the exact manifest before reusing blocks.
-        runtime = previous.get('runtime') if isinstance(previous, dict) else None
-        fields = ('adapter_sha256', 'audio_pipeline_sha256')
-        if not isinstance(runtime, dict) or not all(
-                isinstance(runtime.get(k), str) and re.fullmatch('[0-9a-f]{64}', runtime[k]) for k in fields):
-            raise ValueError('MOSS work directory belongs to different input/options')
-        current = {k: manifest['runtime'][k] for k in fields}
-        if {**previous, 'runtime': {**runtime, **current}} != manifest:
-            raise ValueError('MOSS work directory belongs to different input/options')
-        directory = directory / 'versions' / _digest(manifest)
-        marker = directory / 'manifest.json'
-        if marker.exists():
-            if json.loads(marker.read_text()) != manifest:
-                raise ValueError('MOSS checkpoint manifest identity differs')
-            return directory
-    save_document(manifest, marker)
-    return directory
-
-
 def run_moss_pipeline(source: Path, *, model_path: str | Path, work_dir: Path,
                       title: str = '', hotwords: list | None = None,
                       progress=None, chunk_seconds: float = CHUNK_SECONDS, audio_files=None):
@@ -206,85 +211,112 @@ def run_moss_pipeline(source: Path, *, model_path: str | Path, work_dir: Path,
                                'temperature': 0.0, 'top_p': 1.0, 'top_k': 0,
                                'min_p': 0.0, 'repetition_penalty': None,
                                'prefill_step_size': 4096}}
-    with _directory(work_dir) as root:
-        directory = _checkpoint_directory(root, manifest)
-        audio = prepare_audio(source, root, audio_files=audio_files)
-        frames = _wav_frames(audio)
-        audio_identity = {'sha256': audio_files.digest(audio), 'frames': frames, 'sample_rate': 16000}
-        audio_marker = root / 'prepared-audio.json'
-        if audio_marker.exists() and json.loads(audio_marker.read_text()) != audio_identity:
-            raise ValueError('Prepared MOSS audio changed')
-        save_document(audio_identity, audio_marker)
-        chunks = plan_chunks(frames, chunk_seconds, context_seconds=0)
-        output, summaries, identities = [], [], {}
-        model = None
-        for chunk in chunks:
-            if progress:
-                progress(chunk.index, len(chunks))
-            identity = {'manifest_sha256': _digest(manifest), 'chunk': asdict(chunk)}
-            cache = directory / f'native-{chunk.index:05d}.json'
-            clip = directory / f'chunk-{chunk.index:05d}.wav'
-            record = json.loads(cache.read_text()) if cache.exists() else None
-            if record is not None and record.get('identity') != identity:
-                raise ValueError('MOSS checkpoint identity differs')
-            reused = bool(record and record.get('status') in ('captured', 'complete'))
-            try:
-                if not reused:
-                    if record is not None:
-                        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-                        save_document(record, directory / 'attempts' / f'{chunk.index:05d}-{stamp}.json')
-                    write_chunk(audio, chunk, clip)
-                    if model is None:
-                        model = _load_model(model_path)
-                    budget = _budget(chunk.duration)
-                    # Build one complete prompt ourselves. Some installed MLX
-                    # releases merge hotwords twice; no provider hotwords kwarg
-                    # is needed and metadata is never copied into the output.
-                    with contextlib.redirect_stdout(sys.stderr):
-                        generated = model.generate(str(clip), max_tokens=budget,
-                            prompt=prompt, temperature=0.0, top_p=1.0, top_k=0,
-                            min_p=0.0, repetition_penalty=None,
-                            prefill_step_size=4096, verbose=False, stream=False)
-                    record = _capture(generated, budget, identity)
+    with _directory(work_dir) as directory:
+        directory = Path(directory)
+        try:
+            marker = directory / 'manifest.json'
+            provisional = dict(manifest, chunking=None)
+            if marker.exists():
+                previous = json.loads(marker.read_text())
+                if _work_options(previous) != _work_options(manifest):
+                    raise ValueError('MOSS work directory belongs to different input/options')
+            else:
+                # Bind a partially prepared WAV to its source even if VAD is interrupted.
+                previous = provisional
+                save_document(provisional, marker)
+            audio = prepare_audio(source, directory, audio_files=audio_files)
+            frames = _wav_frames(audio)
+            audio_identity = {'sha256': audio_files.digest(audio), 'frames': frames, 'sample_rate': 16000}
+            audio_marker = directory / 'prepared-audio.json'
+            if audio_marker.exists() and json.loads(audio_marker.read_text()) != audio_identity:
+                raise ValueError('Prepared MOSS audio changed')
+            save_document(audio_identity, audio_marker)
+            chunks, method = _plan_blocks(audio, source, directory, frames, chunk_seconds, audio_files)
+            manifest['chunking'] = {'method': method, 'cut_frames': [chunk.end_frame for chunk in chunks[:-1]]}
+            manifest_hash = _digest(manifest)
+            if previous == provisional:
+                save_document(manifest, marker)
+            elif previous != manifest:
+                # Keep old native blocks with their original manifest, including
+                # pre-VAD work. Each new plan can be resumed or revisited separately.
+                directory = directory / 'plans' / manifest_hash
+                marker = directory / 'manifest.json'
+                if marker.exists() and json.loads(marker.read_text()) != manifest:
+                    raise ValueError('MOSS checkpoint manifest identity differs')
+                save_document(manifest, marker)
+            output, summaries, identities = [], [], {}
+            model = None
+            for chunk in chunks:
+                if progress:
+                    progress(chunk.index, len(chunks))
+                identity = {'manifest_sha256': manifest_hash, 'chunk': asdict(chunk)}
+                cache = directory / f'native-{chunk.index:05d}.json'
+                clip = directory / f'chunk-{chunk.index:05d}.wav'
+                record = json.loads(cache.read_text()) if cache.exists() else None
+                if record is not None and record.get('identity') != identity:
+                    raise ValueError('MOSS checkpoint identity differs')
+                reused = bool(record and record.get('status') in ('captured', 'complete'))
+                try:
+                    if not reused:
+                        if record is not None:
+                            stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+                            save_document(record, directory / 'attempts' / f'{chunk.index:05d}-{stamp}.json')
+                        write_chunk(audio, chunk, clip)
+                        if model is None:
+                            model = _load_model(model_path)
+                        budget = _budget(chunk.duration)
+                        # Build one complete prompt ourselves. Some installed MLX
+                        # releases merge hotwords twice; no provider hotwords kwarg
+                        # is needed and metadata is never copied into the output.
+                        with contextlib.redirect_stdout(sys.stderr):
+                            generated = model.generate(str(clip), max_tokens=budget,
+                                prompt=prompt, temperature=0.0, top_p=1.0, top_k=0,
+                                min_p=0.0, repetition_penalty=None,
+                                prefill_step_size=4096, verbose=False, stream=False)
+                        record = _capture(generated, budget, identity)
+                        save_document(record, cache)
+                    if record.get('max_tokens') != _budget(chunk.duration):
+                        raise ValueError('MOSS checkpoint generation budget differs')
+                    segments = normalize_native(record['raw_text'], record['native_segments'],
+                                                chunk.duration, record.get('generation_tokens'),
+                                                _budget(chunk.duration))
+                    record['status'] = 'complete'
                     save_document(record, cache)
-                if record.get('max_tokens') != _budget(chunk.duration):
-                    raise ValueError('MOSS checkpoint generation budget differs')
-                segments = normalize_native(record['raw_text'], record['native_segments'],
-                                            chunk.duration, record.get('generation_tokens'),
-                                            _budget(chunk.duration))
-                record['status'] = 'complete'
-                save_document(record, cache)
-                scope = 'recording' if len(chunks) == 1 else 'chunk'
-                for segment in segments:
-                    label = segment.pop('local_speaker_id')
-                    key = (chunk.index, label)
-                    identifier = identities.setdefault(key, f'speaker-{len(identities) + 1:04d}')
-                    output.append({**segment, 'start': segment['start'] + chunk.start,
-                        'end': segment['end'] + chunk.start, 'chunk_index': chunk.index,
-                        'speaker_id': identifier, 'provider_speaker': f'{chunk.index}:{label}',
-                        'speaker': label if scope == 'recording' else f'第{chunk.index + 1}块 · {label}',
-                        'speaker_scope': scope,
-                        'speaker_status': 'native_recording' if scope == 'recording' else 'native_chunk_local'})
-                summaries.append({'index': chunk.index, 'segments': len(segments),
-                                  'reused': reused, 'empty_output': not segments})
-            except Exception as exc:
-                # Keep captured malformed or exhausted output as diagnostics;
-                # it must not become a complete checkpoint or a partial success.
-                failure = dict(record or {'identity': identity})
-                failure.update(status='failed', error={'type': type(exc).__name__, 'message': str(exc)})
-                save_document(failure, cache)
-                raise
-            finally:
-                clip.unlink(missing_ok=True)
-        if _file_digest(source) != source_hash:
-            raise ValueError('Source media changed during MOSS transcription')
-        audio_files.release_pcm()
-        return {'language': None, 'languages': [], 'segments': output,
-                'alignment_warning': None,
-                'pipeline': {'version': VERSION, 'chunks': len(chunks),
-                    'duration': frames / 16000, 'speaker_method': 'moss-native-v1',
-                    'speaker_count': len(identities),
-                    'recording_speaker_count': len(identities) if len(chunks) == 1 else None,
-                    'speaker_scope': 'recording' if len(chunks) == 1 else 'chunk',
-                    'boundary_method': 'disjoint-native-segments-v1',
-                    'chunk_summaries': summaries}}
+                    scope = 'recording' if len(chunks) == 1 else 'chunk'
+                    for segment in segments:
+                        label = segment.pop('local_speaker_id')
+                        key = (chunk.index, label)
+                        identifier = identities.setdefault(key, f'speaker-{len(identities) + 1:04d}')
+                        output.append({**segment, 'start': segment['start'] + chunk.start,
+                            'end': segment['end'] + chunk.start, 'chunk_index': chunk.index,
+                            'speaker_id': identifier, 'provider_speaker': f'{chunk.index}:{label}',
+                            'speaker': label if scope == 'recording' else f'第{chunk.index + 1}块 · {label}',
+                            'speaker_scope': scope,
+                            'speaker_status': 'native_recording' if scope == 'recording' else 'native_chunk_local'})
+                    summaries.append({'index': chunk.index, 'segments': len(segments),
+                                      'reused': reused, 'empty_output': not segments})
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    # Keep captured malformed or exhausted output as diagnostics;
+                    # it must not become a complete checkpoint or a partial success.
+                    failure = dict(record or {'identity': identity})
+                    failure.update(status='failed', error={'type': type(exc).__name__, 'message': str(exc)})
+                    save_document(failure, cache)
+                    raise
+                finally:
+                    clip.unlink(missing_ok=True)
+            if _file_digest(source) != source_hash:
+                raise ValueError('Source media changed during MOSS transcription')
+            return {'language': None, 'languages': [], 'segments': output,
+                    'alignment_warning': None,
+                    'pipeline': {'version': VERSION, 'chunks': len(chunks),
+                        'duration': frames / 16000, 'speaker_method': 'moss-native-v1',
+                        'speaker_count': len(identities),
+                        'recording_speaker_count': len(identities) if len(chunks) == 1 else None,
+                        'speaker_scope': 'recording' if len(chunks) == 1 else 'chunk',
+                        'boundary_method': 'disjoint-native-segments-v1',
+                        'chunking_method': method,
+                        'chunk_summaries': summaries}}
+        finally:
+            audio_files.release_pcm()

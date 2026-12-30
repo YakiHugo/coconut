@@ -24,7 +24,7 @@ test('all valid history, every summary and removed citation survive validation a
  assert.deepEqual(doc.ai_answers[0].citations,['removed-cue','cue-0']);assert.equal(C.answerFreshness(doc.ai_answers[0],doc),'stale');assert.equal(C.answerFreshness(doc.ai_answers[2],doc),'unknown');
  assert.equal(C.latestSummary(doc).answer,'Historical answer 25');assert.equal(doc.ai_answers.filter(a=>a.purpose==='summary').length,2);
  const backup={format:'coconut-library',version:1,active:'history',documents:[{...doc,key:'history'}]};
- const merged=C.mergeLibraryBackup({documents:[],active:null},JSON.parse(JSON.stringify(backup)));
+ const merged=C.planLibraryBackup({documents:[],active:null},JSON.parse(JSON.stringify(backup))).library;
  assert.deepEqual(merged.documents[0].ai_answers,doc.ai_answers);
  const report=C.aiReadingMarkdown(doc);assert.equal((report.match(/^## 回答 /gm)||[]).length,1205);assert.match(report,/Historical source retained after removal/);assert.match(report,/removed\\-cue · 原片段已移除/);
 });

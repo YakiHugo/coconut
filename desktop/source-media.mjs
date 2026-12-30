@@ -114,15 +114,23 @@ export async function createSourceMediaStore({directory,libraryStore,budget=sour
  if(partial?.offset)await partial.verify(sha256);
  const operation=queue.then(async()=>{if(closed||signal?.aborted||owner(key).binding!==before.binding)throw fail('Source document changed',409);
  const blob=filename(sha256+'.media');let exists=false;try{const stat=await privatePath(blob);const digest=createHash('sha256');const existing=await fs.open(blob,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);try{for await(const chunk of existing.createReadStream({autoClose:false}))digest.update(chunk);}finally{await existing.close();}if(stat.size!==size||digest.digest('hex')!==sha256)await fs.rename(temporary,blob);exists=true;}catch(error){if(error.code!=='ENOENT')throw error;}
+ let createdBlob=false;
  if(!exists){
   await checkCapacity(size,token);
   // Avoid leaving an unreferenced blob when a task already owns another version.
   commitGuard?.(record);
   if(closed||signal?.aborted||owner(key).binding!==before.binding)throw fail('Source document changed',409);
   await fs.rename(temporary,blob);
+  createdBlob=true;
  }
  reservations.delete(token);
- await atomic(filename(before.binding+'.json'),JSON.stringify(record),()=>{commitGuard?.(record);if(closed||signal?.aborted||owner(key).binding!==before.binding)throw fail('Source document changed',409);});if(signal?.aborted||owner(key).binding!==before.binding)throw fail('Source document changed',409);return record;});queue=operation.catch(()=>{});const result=await operation;committed=true;
+ try{
+  await atomic(filename(before.binding+'.json'),JSON.stringify(record),()=>{commitGuard?.(record);if(closed||signal?.aborted||owner(key).binding!==before.binding)throw fail('Source document changed',409);});
+ }catch(error){
+  if(createdBlob)await fs.unlink(blob).catch(()=>{});
+  throw error;
+ }
+ if(signal?.aborted||owner(key).binding!==before.binding)throw fail('Source document changed',409);return record;});queue=operation.catch(()=>{});const result=await operation;committed=true;
  // Observer control is internal and synchronous: model work must never hold the
  // download or make a committed media receipt fail during post-commit cleanup.
  try{observer?.sealed?.(result);}catch{process.emitWarning('Media observer seal notification failed');}

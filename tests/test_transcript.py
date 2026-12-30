@@ -20,4 +20,16 @@ class TranscriptTests(unittest.TestCase):
         for url in ['https://x.com/example', 'https://x.com/example/status/nope', 'http://x.com/example/status/123', 'https://user@x.com/example/status/123', 'https://x.com:8443/example/status/123']:
             with self.subTest(url=url): self.assertEqual(source_link(url,0), '')
 
+    def test_make_document_trims_and_rebases_word_edges_with_segment_text(self):
+        words = [{'word': ' Hello ', 'start': 0, 'end': 1, 'text_start': 0, 'text_end': 7},
+                 {'word': 'world ', 'start': 1, 'end': 2, 'text_start': 7, 'text_end': 13}]
+        doc = make_document({'segments': [{'start': 0, 'end': 2, 'text': ' Hello world ', 'words': words}]}, 'T', '')
+        cue = doc['segments'][0]
+        self.assertEqual(cue['text'], 'Hello world')
+        self.assertEqual(''.join(w['word'] for w in cue['words']), cue['text'])
+        self.assertEqual([(w['text_start'], w['text_end']) for w in cue['words']], [(0, 6), (6, 11)])
+        # Caller input must not be mutated.
+        self.assertEqual(words[0]['word'], ' Hello ')
+        self.assertEqual(words[1]['text_end'], 13)
+
 if __name__=='__main__':unittest.main()

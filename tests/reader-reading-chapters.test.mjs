@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {transactionDouble} from './helpers/indexeddb-transaction-double.mjs';
-const require=createRequire(import.meta.url),C=require('../reader/core.js'),Store=require('../reader/library-store.js'),Provider=require('./helpers/historical-browser-provider.cjs'),IDB=require('../reader/indexeddb-document-adapter.js');
+const require=createRequire(import.meta.url),C=require('../reader/core.js'),Store=require('../reader/library-store.js');
+const mergeBackup=(current,backup)=>C.planLibraryBackup(current,backup).library;
 const clone=value=>JSON.parse(JSON.stringify(value));
 function source(){return {...C.validate({title:'No media',segments:[{id:'a',start:0,end:1,text:'First',speaker:'A'},{id:'b',start:0,end:2,text:'Second',speaker:'B'},{id:'c',start:10,end:20,text:'Third'}],readingPosition:'b',notes:{a:'Personal'},timestamp_bookmarks:[{id:'ordinary',time:4,note:'Media note'}]}),key:'source'};}
 function add(doc,id='chapter',cueId='b',title='My chapter'){doc.reading_chapters=C.readingChaptersWith(doc,C.createReadingChapter(doc,{id,title,cueId}));return doc;}
@@ -64,7 +64,7 @@ test('strict chapter validation rejects malformed payloads without silently drop
 });
 test('chapter metadata does not become original text, a saved capture, project annotation, or collection item',()=>{
  const doc=source(),before=C.libraryCaptures([doc]);add(doc,'chapter','b','OnlyChapterNeedle');doc.reading_chapters[0].note='OnlyChapterNote';
- assert.deepEqual(C.libraryCaptures([doc]),before);assert.equal(C.projectAnnotationCount(doc),1);assert.deepEqual(C.librarySavedHits(doc,'OnlyChapterNeedle'),{hits:[],total:0});
+ assert.deepEqual(C.libraryCaptures([doc]),before);assert.equal(C.projectAnnotationCount(doc),1);assert.deepEqual(C.createLibrarySearch({getDocuments:()=>[doc]}).request('OnlyChapterNeedle','all','text').savedHits.get(doc)||{hits:[],total:0},{hits:[],total:0});
  const capture=C.libraryCaptures([doc]).find(c=>c.type==='bookmark');assert.equal(capture.id,'ordinary');
  const collection=C.createReadingCollection({key:'collection',title:'Chosen',items:[C.collectionItemFromCapture(capture,[doc],{id:'item',createdAt:'2026-10-11T00:00:00.000Z'})]});
  assert.doesNotMatch(C.readingCollectionMarkdown(collection,[doc]),/OnlyChapter/);
@@ -77,11 +77,11 @@ test('Markdown exports ordered safe chapter titles and notes with missing anchor
 test('single JSON, whole and selected library backups roundtrip chapters and repeat restoration deduplicates',()=>{
  const doc=add(source());assert.deepEqual(C.parse(JSON.stringify(doc),'chapter.json').reading_chapters,doc.reading_chapters);
  const selection=C.createLibraryBackupSelection();selection.toggle(doc,true,[doc]);const backup=selection.backup([doc],doc.key);
- const restored=C.mergeLibraryBackup({documents:[],active:null},clone(backup));assert.deepEqual(restored.documents[0].reading_chapters,doc.reading_chapters);
- assert.equal(C.mergeLibraryBackup(restored,clone(backup)).documents.length,1);
+ const restored=mergeBackup({documents:[],active:null},clone(backup));assert.deepEqual(restored.documents[0].reading_chapters,doc.reading_chapters);
+ assert.equal(mergeBackup(restored,clone(backup)).documents.length,1);
  const changed=clone(doc);changed.reading_chapters[0].title='Different';
- const conflict=C.mergeLibraryBackup({documents:[changed],active:changed.key},clone(backup));assert.equal(conflict.documents.length,2);assert.deepEqual(conflict.documents[1].reading_chapters,doc.reading_chapters);
- assert.equal(C.mergeLibraryBackup(conflict,clone(backup)).documents.length,2);
+ const conflict=mergeBackup({documents:[changed],active:changed.key},clone(backup));assert.equal(conflict.documents.length,2);assert.deepEqual(conflict.documents[1].reading_chapters,doc.reading_chapters);
+ assert.equal(mergeBackup(conflict,clone(backup)).documents.length,2);
 });
 test('plain replacement transcript does not inherit chapters, while JSON replacement explicitly carries its own',()=>{
  const old=add(source());const plain=C.parse('1\n00:00:00,000 --> 00:00:01,000\nReplacement','replacement.srt');assert.equal(plain.reading_chapters,undefined);
@@ -97,13 +97,6 @@ test('legacy provider load/write preserves new top-level metadata; old JSON vali
  const loaded=adapter.load();assert.equal(loaded.ok,true);assert.deepEqual(loaded.documents[0].reading_chapters,doc.reading_chapters);
  loaded.documents[0].notes.a='Edited in old reader';assert.equal((await adapter.write(adapter.prepare(loaded.documents))).ok,true);
  assert.deepEqual(JSON.parse(storage.getItem(Store.KEY)).documents[0].reading_chapters,doc.reading_chapters);assert.equal(oldValidate(doc).reading_chapters,undefined);
-});
-test('IDB migration, older-provider save and newer reopen preserve chapter objects',async()=>{
- const doc=add(source()),storage=memory(JSON.stringify({documents:[doc],active:doc.key})),engine=transactionDouble();
- const options={indexedDB:engine.indexedDB,name:'chapters',getStorage:()=>storage,validate:oldValidate,legacyModule:Store,documentModule:IDB};
- const old=await Provider.initialize(options);assert.equal(old.ok,true);assert.deepEqual(old.loaded.documents[0].reading_chapters,doc.reading_chapters);
- const row=old.loaded.documents[0];row.title='Older edit';const store=Store.create({adapter:old.adapter,getDocuments:()=>[row]}),ticket=store.queueDocument(row.key,row);await store.flush();assert.equal((await ticket.committed).ok,true);old.adapter.close();
- const current=await Provider.initialize({...options,validate:C.validate});assert.equal(current.ok,true);assert.deepEqual(current.loaded.documents[0].reading_chapters,doc.reading_chapters);current.adapter.close();
 });
 test('failed chapter writes retain prior durable document and never report success',async()=>{
  const original=source(),storage=memory(JSON.stringify({documents:[original],active:original.key})),adapter=Store.createLegacyAdapter({getStorage:()=>storage,validate:C.validate});assert.equal(adapter.load().ok,true);

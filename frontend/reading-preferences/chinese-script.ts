@@ -1,4 +1,6 @@
-import {Converter} from 'opencc-js';
+import {ConverterFactory} from 'opencc-js/core';
+import fromCn from 'opencc-js/from/cn';
+import toCn from 'opencc-js/to/cn';
 export function resolveChineseScript(preference:string,languages:readonly string[]=[]):'source'|'zh-Hans'|'zh-Hant'{
  if(preference==='zh-Hans'||preference==='zh-Hant'||preference==='source')return preference;
  for(const language of languages){if(!/^zh(?:-|$)/i.test(language))continue;return /(?:hant|tw|hk|mo)(?:-|$)/i.test(language)?'zh-Hant':'zh-Hans';}
@@ -10,7 +12,7 @@ export function scriptConverter(preference:string,languages:readonly string[]=[]
  const script=resolveChineseScript(preference,languages);
  if(script==='source')return sourceText;
  if(!converters.has(script)){
-  const convert=Converter(script==='zh-Hans'?{from:'t',to:'cn'}:{from:'cn',to:'t'});
+  const convert=ConverterFactory(script==='zh-Hans'?toCn:fromCn);
   converters.set(script,text=>{
    const converted=convert(text);
    if(converted===text)return text;

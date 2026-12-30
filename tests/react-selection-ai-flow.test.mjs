@@ -45,7 +45,7 @@ test('empty summary opens a focused whole-document confirmation, discards old se
   assert.equal(h.button('返回所选原文'),undefined);assert.equal(h.button('确认生成摘要').disabled,true);
   const consent=dialog.querySelector('input[type=checkbox]');assert.equal(consent.checked,false);
   consent.click();await wait(()=>!h.button('确认生成摘要').disabled);
-  dialog.querySelectorAll('input[name=summary-provider]')[1].click();
+  dialog.querySelectorAll('input[name^="summary-provider"]')[1].click();
   await wait(()=>h.button('确认生成摘要').disabled);assert.equal(consent.checked,false);
   dialog.dispatchEvent(new w.Event('cancel',{cancelable:true}));
   await wait(()=>!dialog.open&&w.document.activeElement===trigger);
@@ -73,10 +73,14 @@ test('whole-document confirmation requires readiness and explicit consent, then 
 test('production selection actions reset stale task intent, focus the panel, preserve exact evidence and return to the continuous source',async()=>{
  const h=await setup(),{w}=h;try{
   await wait(()=>w.document.querySelector('[data-source-id="cue-55"]'));
-  w.document.querySelector('.react-ai-panel').open=true;const task=w.document.querySelector('.ai-workspace select');task.value='summary';task.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(()=>task.value==='summary');w.document.querySelector('.react-ai-panel').open=false;
+  w.document.querySelector('.react-ai-trigger').click();await wait(()=>w.document.querySelector('.ai-workspace'));
+  const taskChoice=()=>[...w.document.querySelectorAll('.ai-workspace .rw-choice')].find(node=>node.querySelector('.rw-choice-label')?.textContent==='任务');
+  if(taskChoice()){taskChoice().querySelector('[role=combobox]').click();await wait(()=>taskChoice().querySelector('[role=option][data-value="summary"]'));taskChoice().querySelector('[role=option][data-value="summary"]').click();await wait(()=>taskChoice().querySelector('[role=combobox]').textContent.includes('整篇摘要'));}
+  else{const task=w.document.querySelector('.ai-workspace select');task.value='summary';task.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(()=>task.value==='summary');}
+  w.document.querySelector('.react-ai-trigger').click();await wait(()=>!w.document.querySelector('.ai-workspace'));
   await h.selectText('cue-55');h.button('理解选中文字').click();await wait(()=>w.document.activeElement===w.document.querySelector('.ai-workspace h2'));
-  assert.equal(task.value,'question');assert.match(w.document.querySelector('.ai-workspace textarea').value,/解释所选原文/);assert.equal(h.calls.length,0);assert.equal(h.consent().checked,false);
-  h.button('返回所选原文').click();await wait(()=>w.document.activeElement?.dataset.sourceId==='cue-55');assert.equal(w.document.querySelector('.react-ai-panel').open,false);assert.ok(w.document.querySelector('[data-source-id="cue-64"]'));
+  assert.equal(taskChoice()?taskChoice().querySelector('[role=combobox]').textContent.includes('围绕原文提问'):w.document.querySelector('.ai-workspace select').value==='question',true);assert.match(w.document.querySelector('.ai-workspace textarea').value,/解释所选原文/);assert.equal(h.calls.length,0);assert.equal(h.consent().checked,false);
+  h.button('返回所选原文').click();await wait(()=>w.document.activeElement?.dataset.sourceId==='cue-55');assert.equal(w.document.querySelector('.react-ai-panel').hasAttribute('data-open'),false);assert.ok(w.document.querySelector('[data-source-id="cue-64"]'));
   h.button('翻译选中文字').click();await wait(()=>w.document.activeElement===w.document.querySelector('.ai-workspace h2'));assert.match(w.document.querySelector('.ai-workspace textarea').value,/只将所选原文翻译/);assert.equal(h.calls.length,0);assert.match(w.document.querySelector('.ai-workspace').textContent,/完整片段作为上下文/);
   h.button('检查本地 AI 连接').click();await wait(()=>w.document.querySelector('[data-testid=ai-readiness]').textContent.includes('已检测到'));
   h.consent().click();await wait(()=>!h.button('执行本次任务').disabled);h.button('执行本次任务').click();await wait(()=>h.saved().ai_answers?.length===1);
@@ -87,11 +91,13 @@ test('production selection actions reset stale task intent, focus the panel, pre
 });
 for(const cancel of ['stop','close','return'])test('production '+cancel+' cancels the current frontend fetch, without saving or resending',async()=>{
  const h=await setup(),{w}=h;try{
-  await h.selectText('cue-0');h.button('翻译选中文字').click();await wait(()=>w.document.querySelector('.react-ai-panel').open);h.button('检查本地 AI 连接').click();await wait(()=>w.document.querySelector('[data-testid=ai-readiness]').textContent.includes('已检测到'));
+  await h.selectText('cue-0');h.button('翻译选中文字').click();await wait(()=>w.document.querySelector('.react-ai-panel').hasAttribute('data-open'));h.button('检查本地 AI 连接').click();await wait(()=>w.document.querySelector('[data-testid=ai-readiness]').textContent.includes('已检测到'));
   h.hold();h.consent().click();await wait(()=>!h.button('执行本次任务').disabled);h.button('执行本次任务').click();await wait(()=>h.observed);
-  if(cancel==='stop')h.button('停止当前请求').click();else if(cancel==='close')w.document.querySelector('.react-ai-panel').open=false;else h.button('停止并返回所选原文').click();
-  await wait(()=>h.aborts===1);assert.equal(h.observed.aborted,true);await wait(()=>!h.button('停止当前请求'));assert.equal(h.saved().ai_answers,undefined);assert.equal(h.calls.length,1);assert.equal(h.consent().checked,false);
-  if(cancel==='return')assert.equal(w.document.activeElement?.dataset.sourceId,'cue-0');
+  if(cancel==='stop')h.button('停止当前请求').click();else if(cancel==='close')w.document.querySelector('.react-ai-trigger').click();else h.button('停止并返回所选原文').click();
+  await wait(()=>h.aborts===1);assert.equal(h.observed.aborted,true);await wait(()=>!h.button('停止当前请求'));assert.equal(h.saved().ai_answers,undefined);assert.equal(h.calls.length,1);
+  if(cancel==='return')await wait(()=>w.document.activeElement?.dataset.sourceId==='cue-0');
+  if(cancel!=='stop'){w.document.querySelector('.react-ai-trigger').click();await wait(()=>h.consent());}
+  assert.equal(h.consent().checked,false);
  }finally{await w.happyDOM.close();}
 });
 test('leaving the reading session retires old selection intent and its return affordance',async()=>{
@@ -100,7 +106,7 @@ test('leaving the reading session retires old selection intent and its return af
   h.button('返回所选原文').click();await wait(()=>w.document.activeElement?.dataset.sourceId==='cue-0');
   [...w.document.querySelectorAll('.app-sidebar nav button')].find(b=>b.textContent.startsWith('我的内容')).click();await wait(()=>w.document.querySelector('.library-page'));
   h.button('继续阅读').click();await wait(()=>w.document.querySelector('.reader-workspace'));await new Promise(r=>setTimeout(r,20));
-  assert.equal(w.document.querySelector('.react-ai-panel').open,false);assert.equal(h.button('返回所选原文'),undefined);assert.equal(h.calls.length,0);
+  assert.equal(w.document.querySelector('.react-ai-panel').hasAttribute('data-open'),false);assert.equal(h.button('返回所选原文'),undefined);assert.equal(h.calls.length,0);
   await h.selectText('cue-0');h.button('翻译选中文字').click();await wait(()=>w.document.activeElement===w.document.querySelector('.ai-workspace h2'));assert.match(w.document.querySelector('.ai-workspace textarea').value,/只将所选原文翻译/);
  }finally{await w.happyDOM.close();}
 });

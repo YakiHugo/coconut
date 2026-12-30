@@ -259,3 +259,11 @@ test('only the selected episode imports bounded publisher chapters, with show-no
  const fallback=await offline.sources.importEpisode(request);
  assert.deepEqual(fallback.document.transcription_context.chapters,[{start:0,title:'开头'},{start:5,title:'后半段'}]);
 });
+
+test('direct media discovery tolerates malformed percent-encoding in URL filenames',async()=>{
+ const mediaUrl='https://cdn.example.org/episode-100%ZZ.mp3';
+ const {sources}=service({[mediaUrl]:{type:'audio/mpeg',length:1234,body:Buffer.alloc(0)}});
+ const discovered=await sources.discover({url:mediaUrl});
+ assert.equal(discovered.kind,'media');
+ assert.equal(discovered.title,'episode-100%ZZ.mp3');
+});

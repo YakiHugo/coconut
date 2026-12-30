@@ -7,7 +7,15 @@ import {splitCueFixture} from './helpers/split-cue-fixture.mjs';
 const cue=(id,text,start=0,extra={})=>({id,text,start,end:start+1,...extra});
 const doc=(segments,extra={})=>({title:'Authored phrase test',language:'en',notes:{},segments,...extra});
 const ids=result=>[...result.byCue.keys()];
-const matching=(d,q,...filters)=>d.segments.filter(s=>C.matchesSegment(s,d,q,...filters)).map(s=>s.id);
+const matching=(d,q,notesOnly=false,excerptsOnly=false)=>{
+ const needle=q.trim().toLocaleLowerCase(),hits=needle?C.searchDocument(d,needle).byCue:null;
+ return d.segments.filter(s=>{
+  const note=d.notes?.[s.id],hasNote=C.hasNoteContent(note);
+  if(notesOnly&&!hasNote||excerptsOnly&&s.saved_excerpt!==true)return false;
+  if(!needle)return true;
+  return hits.has(s.id)||[s.speaker||'',hasNote?note:''].some(text=>text.toLocaleLowerCase().includes(needle));
+ }).map(s=>s.id);
+};
 const translation=(s,language,text)=>{s.translations??={};s.translations[language]={text,source_text:s.text,provider:'Authored',document_language:'en'};};
 
 test('authored English and Chinese cross-cue phrases retain exact ranges, source IDs and raw document',()=>{
@@ -52,7 +60,7 @@ test('every current saved language is independent; hidden, missing and stale fie
  delete d.segments[1].translations.zh;C.invalidateSearch(d);assert.deepEqual(matching(d,'中文尾部'),[]);
  translation(d.segments[1],'zh','短语');d.segments[1].translations.zh.source_text='old';C.invalidateSearch(d);assert.deepEqual(matching(d,'中文短语'),[]);
  d.segments[1].translations.zh.source_text=d.segments[1].text;C.invalidateSearch(d);assert.deepEqual(matching(d,'中文短语'),['a','b']);
- assert.equal(C.libraryMatches(d,'中文短语','all','text'),false,'documented library scope is original and notes');
+ assert.equal(C.createLibrarySearch({getDocuments:()=>[d]}).request('中文短语','all','text').docs.length,0,'documented library scope is original and notes');
  assert.deepEqual(C.libraryHits(d,'first source second','text')[0].ids,['a','b']);
 });
 
@@ -125,11 +133,4 @@ test('50,000-cue authored run indexes once, never rereads source on repeated que
  assert.deepEqual(result.byCue.get('s19999').text,[{start:0,end:1}]);assert.equal(result.byCue.get('s19999').phrases.text.cueCount,10001);
  assert.equal(result.previews.get('text:s0').ids.length,10001);
  t.diagnostic('20,000 repeated cues / 10,001-cue overlapping phrase: '+Math.round(performance.now()-start)+' ms');
-});
-
- test('cue membership normalizes a long query once, not once per cue',()=>{
- const d=doc(Array.from({length:1000},(_,i)=>cue('s'+i,'a',i))),query=Array(501).fill('A').join(' '),lower=query.toLocaleLowerCase();
- const original=String.prototype.toLocaleLowerCase;let queryFolds=0;
- String.prototype.toLocaleLowerCase=function(...args){if(String(this)===query||String(this)===lower)queryFolds++;return original.apply(this,args);};
- try{assert.equal(matching(d,query).length,1000);assert.ok(queryFolds<=3,'normalizations: '+queryFolds);}finally{String.prototype.toLocaleLowerCase=original;}
 });

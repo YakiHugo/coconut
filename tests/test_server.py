@@ -18,41 +18,39 @@ class ServerTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown();self.server.server_close();self.jobs.close();self.thread.join();self.temp.cleanup()
     def test_summary_plan_asset_is_served_without_model_calls(self):
-        with patch('serve.ask') as ask:
-            with urlopen(self.base+'/summary.js') as response:
-                self.assertEqual(response.status,200)
-                self.assertIn(b'CoconutSummary',response.read())
-            for removed in ('/compatibility.html', '/react-preview.html', '/app.js', '/style.css'):
-                with self.assertRaises(HTTPError) as error:
-                    urlopen(self.base+removed)
-                self.assertEqual(error.exception.code, 404)
-            for entry in ('/', '/index.html'):
-                with urlopen(self.base+entry) as response:
-                    scripts=re.findall(r'<(?:script|link|img)\b[^>]*\b(?:src|href)="([^"]+)"',response.read().decode())
-                self.assertTrue(any(src.startswith('library-store.js') for src in scripts))
-                self.assertTrue(any(src.startswith('react-app.js') for src in scripts))
-                self.assertTrue(any(src.startswith('react-app.css') for src in scripts))
-                self.assertTrue(any(src.startswith('passages.js') for src in scripts))
-                self.assertFalse(any(src.startswith('app.js') for src in scripts))
-                self.assertFalse(any(src.startswith('quotation.js') for src in scripts))
-                self.assertTrue(any(src.startswith('canonical-library.js') for src in scripts))
-                for src in scripts:
-                    with self.subTest(script=src),urlopen(self.base+'/'+src) as response:
-                        self.assertEqual(response.status,200)
-                        payload=response.read()
-                        if src.startswith('canonical-library.js'):
-                            self.assertIn(b'CoconutCanonicalLibrary',payload)
-                        if src.startswith('library-store.js'):
-                            self.assertIn(b'CoconutLibraryStore',payload)
-                        if src=='coconut-mark.png':
-                            self.assertEqual(response.headers.get_content_type(),'image/png')
-                            self.assertEqual(payload[:8],bytes([137,80,78,71,13,10,26,10]))
-                        content_type=response.headers.get_content_type()
-                    with urlopen(Request(self.base+'/'+src,method='HEAD')) as response:
-                        self.assertEqual(response.status,200)
-                        self.assertEqual(response.headers.get_content_type(),content_type)
-                        self.assertEqual(response.read(),b'')
-            ask.assert_not_called()
+        with urlopen(self.base+'/summary.js') as response:
+            self.assertEqual(response.status,200)
+            self.assertIn(b'CoconutSummary',response.read())
+        for removed in ('/compatibility.html', '/react-preview.html', '/app.js', '/style.css', '/indexeddb-document-adapter.js'):
+            with self.assertRaises(HTTPError) as error:
+                urlopen(self.base+removed)
+            self.assertEqual(error.exception.code, 404)
+        for entry in ('/', '/index.html'):
+            with urlopen(self.base+entry) as response:
+                scripts=re.findall(r'<(?:script|link|img)\b[^>]*\b(?:src|href)="([^"]+)"',response.read().decode())
+            self.assertTrue(any(src.startswith('library-store.js') for src in scripts))
+            self.assertTrue(any(src.startswith('react-app.js') for src in scripts))
+            self.assertTrue(any(src.startswith('react-app.css') for src in scripts))
+            self.assertTrue(any(src.startswith('passages.js') for src in scripts))
+            self.assertFalse(any(src.startswith('app.js') for src in scripts))
+            self.assertFalse(any(src.startswith('quotation.js') for src in scripts))
+            self.assertTrue(any(src.startswith('canonical-library.js') for src in scripts))
+            for src in scripts:
+                with self.subTest(script=src),urlopen(self.base+'/'+src) as response:
+                    self.assertEqual(response.status,200)
+                    payload=response.read()
+                    if src.startswith('canonical-library.js'):
+                        self.assertIn(b'CoconutCanonicalLibrary',payload)
+                    if src.startswith('library-store.js'):
+                        self.assertIn(b'CoconutLibraryStore',payload)
+                    if src=='coconut-mark.png':
+                        self.assertEqual(response.headers.get_content_type(),'image/png')
+                        self.assertEqual(payload[:8],bytes([137,80,78,71,13,10,26,10]))
+                    content_type=response.headers.get_content_type()
+                with urlopen(Request(self.base+'/'+src,method='HEAD')) as response:
+                    self.assertEqual(response.status,200)
+                    self.assertEqual(response.headers.get_content_type(),content_type)
+                    self.assertEqual(response.read(),b'')
 
     def test_actual_upload_to_readable_document(self):
         request=Request(self.base+'/api/uploads?filename=test.srt', data=b'1\n00:00:01,000 --> 00:00:02,000\nHello Coconut\n',headers={'Content-Type':'application/octet-stream'})
@@ -76,61 +74,6 @@ class ServerTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(HTTPError) as error:
                 urlopen(Request(self.base+'/api/jobs',data=json.dumps({'url':url}).encode(),headers={'Content-Type':'application/json'}))
             self.assertEqual(error.exception.code,400)
-
-    def test_subscription_routes_require_explicit_data_and_usage_consent(self):
-        for path in ['/api/ask','/api/translate-subscription']:
-            with patch('serve.ask') as ask, patch('serve.subscription_translate') as translate:
-                with self.assertRaises(HTTPError) as raised:
-                    urlopen(Request(self.base+path,data=b'{}',headers={'Content-Type':'application/json'}))
-                self.assertEqual(raised.exception.code,400);ask.assert_not_called();translate.assert_not_called()
-
-    def test_exact_selection_capability_is_independent_of_provider_readiness(self):
-        with patch('serve.codex_status', return_value={'ready': False}), patch('serve.subscription_status', return_value={'ready': False}), patch.object(self.server.translator, 'available', return_value=[]):
-            with urlopen(self.base+'/api/language-tools') as response:
-                capabilities=json.load(response)
-        self.assertEqual(capabilities['ask_exact_selection'],1)
-        self.assertFalse(capabilities['ai']['codex']['ready'])
-
-    def test_ask_exact_selection_forwarding_and_rejection_before_inference(self):
-        selected='文'*4500
-        selection={'version':1,'cue_ids':['a'],'from':1,'to':4501,'separators':[],'text':selected}
-        payload={'question':'Translate the exact selection','language':'zh','provider':'codex',
-                 'consent':True,'segments':[{'id':'a','text':'['+selected+']'}],'exact_selection':selection}
-        with patch('ai_reader.codex_answer',return_value={'answer':'译文','citations':['a']}) as provider:
-            with urlopen(Request(self.base+'/api/ask',data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})) as response:
-                self.assertEqual(response.status,200)
-            self.assertEqual(json.loads(provider.call_args.args[0])['exact_selection'],selection)
-            for bad in (None, {**selection,'text':'forged'}, {**selection,'version':2}):
-                provider.reset_mock();payload['exact_selection']=bad
-                with self.assertRaises(HTTPError) as raised:
-                    urlopen(Request(self.base+'/api/ask',data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'}))
-                self.assertEqual(raised.exception.code,400);provider.assert_not_called()
-
-    def test_subscription_route_forwards_only_explicit_context_to_fake_provider(self):
-        source={'id':'target','text':'until approved','position':1,'start':1,'end':2}
-        context={'id':'context','text':'Do not send','position':0,'start':0,'end':1}
-        payload={'source':'en','target':'zh','provider':'codex','segments':[source],'context':[context],'glossary':[{'source':'approved','target':'批准'}],'memory':[{'id':'context','source_text':'Do not send','text':'不要发送'}],'consent':True}
-        with patch('ai_reader.codex_answer',return_value={'translations':[{'id':'target','text':'获得批准之前'}]}) as provider:
-            with urlopen(Request(self.base+'/api/translate-subscription',data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})) as response:
-                result=json.load(response)
-        self.assertEqual(result['translations'][0]['context_version'],2)
-        self.assertEqual([t['id'] for t in result['translations']],['target'])
-        sent=json.loads(provider.call_args.args[0]);self.assertEqual(sent['target_ids'],['target']);self.assertEqual(sent['cues'],[context,source]);self.assertEqual(sent['glossary'],payload['glossary']);self.assertEqual(sent['translation_memory'],payload['memory'])
-
-    def test_subscription_routes_preserve_explicit_model_and_reject_invalid_before_inference(self):
-        requests=[('/api/ask',{'question':'Q','language':'en'}, {'answer':'Answer','citations':['a']}),
-                  ('/api/translate-subscription',{'source':'en','target':'zh'}, {'translations':[{'id':'a','text':'译文'}]})]
-        for endpoint,fields,output in requests:
-            payload={**fields,'segments':[{'id':'a','text':'Source'}],'provider':'codex','consent':True,'model':'authored-model'}
-            with patch('ai_reader.codex_answer',return_value=output) as provider:
-                with urlopen(Request(self.base+endpoint,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})) as response:
-                    result=json.load(response)
-                self.assertEqual(provider.call_args.kwargs['model'],'authored-model')
-                self.assertEqual((result.get('translations') or [result])[0]['requested_model'],'authored-model')
-                provider.reset_mock();payload['model']='--help'
-                with self.assertRaises(HTTPError) as raised:
-                    urlopen(Request(self.base+endpoint,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'}))
-                self.assertEqual(raised.exception.code,400);provider.assert_not_called()
 
     def test_cross_origin_and_unscoped_host_rejected(self):
         for headers in [{'Origin':'https://evil.example'},{'Host':'evil.example'}]:

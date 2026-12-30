@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {transactionDouble} from './helpers/indexeddb-transaction-double.mjs';
-const require=createRequire(import.meta.url),C=require('../reader/core.js'),P=require('../reader/passages.js'),Store=require('../reader/library-store.js'),Provider=require('./helpers/historical-browser-provider.cjs'),IDB=require('../reader/indexeddb-document-adapter.js');
+const require=createRequire(import.meta.url),C=require('../reader/core.js'),P=require('../reader/passages.js'),Store=require('../reader/library-store.js');
+const mergeBackup=(current,backup)=>C.planLibraryBackup(current,backup).library;
 const stamp='2026-10-11T09:00:00.000Z',copy=v=>JSON.parse(JSON.stringify(v));
 function source(){
  return {...C.validate({title:'Source',language:'en',segments:['One','Two','Three'].map((word,i)=>({id:String(i),text:word,start:i*2,end:i*2+2,speaker:'A',translations:{zh:{text:['第一句。','第二句。','第三句。'][i],source_text:word,source_language:'en',provider:i===1?'user':'model'}}}))}),key:'source'};
@@ -44,9 +44,9 @@ test('v2 validation refuses malformed versions ranges languages context and forg
 test('v1 mixed JSON and selected backup roundtrip; repeated restores dedupe and conflicts preserve versions',()=>{
  const doc=source();doc.exact_excerpts=[C.exactExcerptSnapshot(doc,doc.segments,separators(doc),0,3,{id:'v1',createdAt:stamp}),pair(doc)];doc.exact_excerpt_notes={pair:'Personal\r\nthought'};
  assert.deepEqual(C.parse(JSON.stringify(doc),'doc.json').exact_excerpts,doc.exact_excerpts);
- const selection=C.createLibraryBackupSelection();selection.toggle(doc,true,[doc]);const backup=selection.backup([doc],doc.key),restored=C.mergeLibraryBackup({documents:[],active:null},backup);
- assert.deepEqual(restored.documents[0].exact_excerpts,doc.exact_excerpts);assert.equal(restored.documents[0].exact_excerpt_notes.pair,doc.exact_excerpt_notes.pair);assert.equal(C.mergeLibraryBackup(restored,backup).documents.length,1);
- const changed=copy(doc);changed.title='Changed';assert.equal(C.mergeLibraryBackup({documents:[changed],active:changed.key},backup).documents.length,2);
+ const selection=C.createLibraryBackupSelection();selection.toggle(doc,true,[doc]);const backup=selection.backup([doc],doc.key),restored=mergeBackup({documents:[],active:null},backup);
+ assert.deepEqual(restored.documents[0].exact_excerpts,doc.exact_excerpts);assert.equal(restored.documents[0].exact_excerpt_notes.pair,doc.exact_excerpt_notes.pair);assert.equal(mergeBackup(restored,backup).documents.length,1);
+ const changed=copy(doc);changed.title='Changed';assert.equal(mergeBackup({documents:[changed],active:changed.key},backup).documents.length,2);
 });
 test('duplicate equality includes independent ranges language and evidence but excludes confirmation time',()=>{
  const doc=source(),saved=pair(doc);doc.exact_excerpts=[saved];assert.equal(C.exactExcerptDuplicate(doc,pair(doc,{confirmedAt:'2026-10-11T10:00:00.000Z'})),saved);
@@ -61,13 +61,12 @@ test('freshness compares content after restore; source/translation edits never r
  doc.segments.shift();assert.equal(C.exactExcerptState(record,doc).freshness,'missing');assert.equal(C.exactExcerptState(record,doc).cueId,null);assert.equal(JSON.stringify(record),before);
 });
 test('notes search collections and Markdown retain only selected bilingual text',()=>{
- const doc=source(),record=pair(doc,{translationTo:2});doc.exact_excerpts=[record];doc.exact_excerpt_notes=C.exactExcerptNotesWith(doc,'pair','My note');
+ const doc=source(),record=pair(doc,{translationTo:2});doc.exact_excerpts=[record];doc.exact_excerpt_notes={pair:'My note'};
  const captures=C.libraryCaptures([doc],'第一');assert.equal(captures.length,1);assert.equal(captures[0].text,'One');
- const hit=C.librarySavedHits(doc,'第一','text').hits[0];assert.equal(hit.matchFields,'translation');assert.ok(hit.translationSnippet);assert.equal(hit.quoteSnippet,null);
+ const hit=C.createLibrarySearch({getDocuments:()=>[doc]}).request('第一','all','text').savedHits.get(doc).hits[0];assert.equal(hit.matchFields,'translation');assert.ok(hit.translationSnippet);assert.equal(hit.quoteSnippet,null);
  const collection=C.createReadingCollection({key:'collection',title:'Selected',items:[C.collectionItemFromCapture(captures[0],[doc],{id:'item',createdAt:stamp})]});
  assert.deepEqual(C.validate(copy(collection)).items[0].snapshot.exact_excerpt,record);const md=C.readingCollectionMarkdown(collection,[]);assert.match(md,/第一/);assert.match(md,/My note/);assert.match(md,/不等于译文人工核对/);assert.doesNotMatch(md,/第二句/);
  assert.match(C.notebookMarkdown(doc),/不是完整翻译修订历史/);
- const before=JSON.stringify(record);doc.exact_excerpts.push(pair(doc,{id:'other'}));doc.exact_excerpt_notes.other='Keep';const removed=C.exactExcerptRemoval(doc,'pair');assert.deepEqual(removed.exact_excerpts.map(r=>r.id),['other']);assert.deepEqual({...removed.exact_excerpt_notes},{other:'Keep'});assert.equal(JSON.stringify(record),before);
 });
 function contextual(){
  const doc=source(),cue=doc.segments[0],context='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -83,9 +82,9 @@ test('direct context/glossary are immutable and reject contradiction or dropped 
 });
 test('only selected cue provenance is summarized, never unselected human review or quality warnings',()=>{
  const doc=source(),cue=doc.segments[1];C.saveManualTranslation(doc,cue,'zh','人工译文',C.manualReviewSnapshot(doc,cue,'zh'),JSON.stringify(cue.translations.zh));doc.segments[2].translations.zh.quality_warnings=['numbers_changed'];
- const model=C.translationSelectionModels(doc,doc.segments,'zh')[0],info=C.translationSelectionInfo(model,0,2),r=pair(doc,{model,translationTo:2});
- assert.deepEqual(info.providers,['model']);assert.deepEqual(info.reviewStates,['machine']);assert.deepEqual(info.qualityWarnings,[]);assert.equal(info.sourceTime,null);assert.deepEqual(C.exactExcerptTranslation(r).reviewStates,['machine']);
- doc.exact_excerpts=[r];assert.doesNotMatch(C.notebookMarkdown(doc),/已有人工核对记录|用户自己写/);assert.throws(()=>C.translationSelectionInfo(copy(model),0,2));
+ const model=C.translationSelectionModels(doc,doc.segments,'zh')[0],r=pair(doc,{model,translationTo:2});
+ assert.deepEqual(C.exactExcerptTranslation(r).providers,['model']);assert.deepEqual(C.exactExcerptTranslation(r).reviewStates,['machine']);assert.deepEqual(C.exactExcerptTranslation(r).qualityWarnings,[]);assert.equal(C.exactExcerptTranslation(r).sourceTime,null);
+ doc.exact_excerpts=[r];assert.doesNotMatch(C.notebookMarkdown(doc),/已有人工核对记录|用户自己写/);
  const entire=pair(doc,{model});assert.ok(C.exactExcerptTranslation(entire).reviewStates.includes('human-reviewed'));assert.ok(entire.translation.cues[1].translation.original_translation);
 });
 test('large sparse translation windows reuse one original snapshot across all runs',()=>{
@@ -98,11 +97,6 @@ test('failed persistence does not acknowledge saved and leaves prior durable sou
  const doc=source(),raw=JSON.stringify({documents:[doc],active:doc.key}),map=new Map([[Store.KEY,raw]]),storage={getItem:k=>map.get(k)??null,setItem(){throw Object.assign(Error('full'),{name:'QuotaExceededError'});}};
  const adapter=Store.createLegacyAdapter({getStorage:()=>storage,validate:C.validate});assert.equal(adapter.load().ok,true);doc.exact_excerpts=[pair(doc)];
  const store=Store.create({adapter,getDocuments:()=>[doc]}),ticket=store.queueDocument(doc.key,doc);await store.flush();assert.equal((await ticket.committed).ok,false);assert.equal(map.get(Store.KEY),raw);assert.equal(doc.exact_excerpts.length,1);
-});
-test('IDB migration and reopen roundtrip bilingual snapshots and independent notes',async()=>{
- const doc=source();doc.exact_excerpts=[pair(doc)];doc.exact_excerpt_notes={pair:'Note\r\nunchanged'};
- const map=new Map([[Store.KEY,JSON.stringify({documents:[doc],active:doc.key})]]),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)},engine=transactionDouble(),options={indexedDB:engine.indexedDB,name:'bilingual-rebuilt',getStorage:()=>storage,validate:C.validate,legacyModule:Store,documentModule:IDB};
- const first=await Provider.initialize(options);assert.equal(first.ok,true);first.adapter.close();const second=await Provider.initialize(options);assert.equal(second.ok,true);assert.deepEqual(second.loaded.documents[0].exact_excerpts,doc.exact_excerpts);assert.equal(second.loaded.documents[0].exact_excerpt_notes.pair,doc.exact_excerpt_notes.pair);second.adapter.close();
 });
 test('restoration rejects translation language and subscription contradictions inferable from frozen source',()=>{
  const machine=pair(source());

@@ -1,12 +1,13 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {AppStore} from './store';
+import {time as formatTime} from '../reader-workspace/domain';
 import {pendingReadingReview,readingReviewSubmissionFailure,rememberReadingReview,reportReadingReviewSubmission} from './reading-review-state';
 import {signature,merge,readingReview,readingBatchCount} from '@coconut/shared/transcript-review';
 type Job={id:string;documentKey:string;state:string;phase:string;provider:string;model:string;kind?:string;error?:string};
 type Issue={cue_id:string;reason:string;proposal?:{original:string;replacement:string}};
 const live=(job:Job|null)=>!!job&&['queued','running'].includes(job.state);
 const label:Record<string,string>={queued:'等待校对',running:'正在校对',ready:'校对完成，等待保存',applied:'校对稿已保存',failed:'校对失败',interrupted:'校对已中断',cancelled:'校对已取消'};
-async function api(route:string,body?:unknown){const response=await fetch('/api/v1/transcript-review/'+route,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);const value=await response.json();if(!response.ok)throw Error(typeof value.error==='string'?value.error:'校对请求未完成');return value;}
+async function api(route:string,body?:unknown){const response=await fetch('/api/v1/transcript-review/'+route,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);let value:any=null;try{value=await response.json();}catch{}if(!response.ok)throw Error(typeof value?.error==='string'?value.error:value===null&&response.status?`校对请求未完成（HTTP ${response.status}）`:'校对请求未完成');if(!value||typeof value!=='object')throw Error('校对响应格式无效');return value;}
 export function TranscriptReviewPanel({store,documentKey,onLocate}:{store:AppStore;documentKey:string;onLocate?:(id:string)=>void}){
  const [provider,setProvider]=useState('codex'),[model,setModel]=useState(''),[job,setJob]=useState<Job|null>(null),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[issues,setIssues]=useState<Issue[]>([]),[page,setPage]=useState(0),[loading,setLoading]=useState(false);
  const [reading,setReading]=useState(false),[refresh,setRefresh]=useState(0);
@@ -96,7 +97,7 @@ export function TranscriptReviewPanel({store,documentKey,onLocate}:{store:AppSto
  const review=readingReview(doc);
  const shown=issues.length?issues:review?.issues||pending?.issues||[];
  const partial=job?.kind==='reading'&&job?.state==='applied'&&review?.jobId===job.id&&Boolean(review.fallbackBatches);
- const time=(id:string)=>{const t=Math.floor(doc.segments.find(c=>c.id===id)?.start||0);return String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0');};
+ const time=(id:string)=>formatTime(doc.segments.find(c=>c.id===id)?.start||0);
  return <section ref={panel} className="rw-review-panel" aria-label={reading?'AI 精校':'AI 校对文字稿'} onFocusCapture={()=>setActivated(documentKey)} onPointerEnter={()=>setActivated(documentKey)}>
   <h3>{reading?'AI 精校':'AI 校对文字稿'}</h3>
   <p>发送文字稿和节目资料到所选 CLI，使用其额度。{estimate>0?'约 '+estimate+' 批。':''}</p>

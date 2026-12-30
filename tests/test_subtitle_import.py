@@ -24,6 +24,20 @@ class SubtitleTests(unittest.TestCase):
         self.assertEqual(parse_subtitles(value, '.vtt'), [{'start': .5, 'end': 1, 'text': 'Actual cue'}])
     def test_json3(self):
         self.assertEqual(parse_subtitles('{"events":[{"tStartMs":1000,"dDurationMs":2000,"segs":[{"utf8":"你好"}]}]}', '.json3')[0]['end'], 3)
+
+    def test_json3_handles_null_segs_missing_start_negative_duration_and_sorts(self):
+        payload = '{"events":[{"segs":null,"tStartMs":500},{"segs":[{"utf8":"no start"}]},{"tStartMs":3000,"dDurationMs":-500,"segs":[{"utf8":"后"}]},{"tStartMs":1000,"dDurationMs":1500,"segs":[{"utf8":"先"}]}]}'
+        result = parse_subtitles(payload, '.json3')
+        self.assertEqual(result, [{'start': 1.0, 'end': 2.5, 'text': '先'}, {'start': 3.0, 'end': 3.0, 'text': '后'}])
+
+    def test_youtube_shorts_trailing_slash_and_extra_segments(self):
+        validate_video_url('https://www.youtube.com/shorts/abcdefghijk')
+        validate_video_url('https://www.youtube.com/shorts/abcdefghijk/')
+        for bad in ['https://www.youtube.com/shorts/extra/abcdefghijk',
+                    'https://www.youtube.com/shorts/abcdefghijk/extra',
+                    'https://www.youtube.com/shorts/']:
+            with self.subTest(url=bad), self.assertRaises(ValueError):
+                validate_video_url(bad)
     def test_invalid_timestamp(self):
         with self.assertRaises(ValueError): seconds('00:70.000')
     def test_manual_original_preferred(self):

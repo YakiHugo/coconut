@@ -53,7 +53,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   if(required&&db.prepare("SELECT count(*) AS n FROM jobs WHERE state IN ('running','queued')").get().n+required>256)
    throw fail('来源任务队列已满，请等待其他任务完成后重试',409);
  }
- const attempts=new Map(),listeners=new Set(),handoffs=new Map();
+ const attempts=new Map(),listeners=new Set(),handoffs=new Map(),activeActions=new Set();
  const emit=(key,type='source-job',details={})=>{for(const listener of listeners)listener({key,type,...details});};
  const lastJob=(binding,kind)=>db.prepare('SELECT * FROM jobs WHERE binding=? AND kind=? ORDER BY created DESC,rowid DESC LIMIT 1').get(binding,kind);
  const publishResult=value=>JSON.parse(value.request).saveResult===true;
@@ -534,7 +534,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   if(staged.length){
    db.exec('BEGIN IMMEDIATE');
    try{for(const insert of staged)insert();db.exec('COMMIT');}
-   catch(error){db.exec('ROLLBACK');throw error;}
+   catch(error){try{db.exec('ROLLBACK');}catch{}throw error;}
   }
   const result=jobs.map(job=>describe(row(job.id)));
   if(staged.length){emit(data.key);pump();}
@@ -563,6 +563,12 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   }else if(action==='retry'){
    if(!['failed','interrupted','cancelled','language_required'].includes(value.state)&&!(value.kind==='download'&&value.state==='ready'))throw fail('请查看原任务状态',409);
    requireMissingTranscript(value.kind,libraryStore.get(value.document_key).document);
+   const conflictingActive=target=>{
+    if(!['transcribe','align','download_transcribe'].includes(target.kind))return null;
+    const kinds=combined(target.kind)?['download','transcribe','download_transcribe']:target.kind==='transcribe'?['transcribe','download_transcribe']:['align'];
+    return db.prepare(`SELECT id FROM jobs WHERE binding=? AND id<>? AND kind IN (${kinds.map(()=>'?').join(',')}) AND state IN ('running','queued')`).get(target.binding,target.id,...kinds);
+   };
+   if(conflictingActive(value))throw fail('已有进行中的同类型来源任务，请先核对原任务',409);
    checkSlots(1);
    if(value.kind==='captions'){
     const operation=JSON.parse(value.operation);
@@ -581,10 +587,14 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
     const media=await mediaStore.read(value.document_key,value.binding);if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);if((media?.sha256||null)!==JSON.parse(value.operation).fingerprint)throw fail('原声已经替换，请为当前原声明确创建新转写',409);
     const status=await (value.kind==='align'?transcriber?.alignmentStatus():transcriber?.status());if(!status?.available)throw fail(status?.message||'本地转录未就绪',503);
     if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);
-    if(row(id).state!==value.state)throw fail('请查看原任务状态',409);
+    const latest=owned(row(id));
+    if(latest.state!==value.state)throw fail('请查看原任务状态',409);
+    requireMissingTranscript(latest.kind,libraryStore.get(latest.document_key).document);
+    if(combined(latest.kind)&&!currentCombined(latest,JSON.parse(latest.operation)))throw fail('识别输入已变化，请创建新任务',409);
+    if(conflictingActive(latest))throw fail('已有进行中的同类型来源任务，请先核对原任务',409);
     checkSlots(1);
-    const operation={...JSON.parse(value.operation),profile:transcriber.profile};
-    if(value.engine==='direct-v1'&&JSON.stringify(JSON.parse(value.operation).profile)!==JSON.stringify(transcriber.profile))throw fail('模型配置已变化，请创建新任务',409);
+    const operation={...JSON.parse(latest.operation),profile:transcriber.profile};
+    if(latest.engine==='direct-v1'&&JSON.stringify(JSON.parse(latest.operation).profile)!==JSON.stringify(transcriber.profile))throw fail('模型配置已变化，请创建新任务',409);
     db.prepare("UPDATE jobs SET operation=?,engine='direct-v1',ingestion_id=? WHERE id=?").run(JSON.stringify(operation),id.replaceAll('-',''),id);
    }
    if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);
@@ -612,7 +622,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
   closing=true;
   const active=[...attempts.values()];
   for(const attempt of active)attempt.controller.abort();
-  await creation;await Promise.all(active.map(attempt=>attempt.promise));
+  await creation;await Promise.allSettled([...activeActions]);await Promise.all(active.map(attempt=>attempt.promise));
   attempts.clear();
   await Promise.allSettled(handoffs.values());
   db.prepare("UPDATE jobs SET state='interrupted' WHERE state IN ('running','queued')").run();db.close();
@@ -620,7 +630,12 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
  function activity(){return {active:pendingAdmissions+db.prepare("SELECT count(*) AS count FROM jobs WHERE state IN ('running','queued')").get().count};}
  function pauseAdmission(id){if(admissionOwner!==null&&admissionOwner!==id)return false;admissionOwner=id;return true;}
  function resumeAdmission(id){if(admissionOwner===id)admissionOwner=null;}
- async function trackedAction(id,operation,data){pendingAdmissions++;try{return await action(id,operation,data);}finally{pendingAdmissions--;}}
+ function trackedAction(id,operation,data){
+  pendingAdmissions++;
+  const work=action(id,operation,data);
+  if(operation!=='retry')activeActions.add(work);
+  return work.finally(()=>{activeActions.delete(work);pendingAdmissions--;});
+ }
  for(const task of db.prepare("SELECT * FROM jobs WHERE state IN ('ready','interrupted') AND (kind='captions' OR json_extract(request,'$.saveResult')=1)").all()){
   const current=libraryStore.get(task.document_key);
   if(!current?.deleted&&current?.document?.source_workflow_job===task.id){

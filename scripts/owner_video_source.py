@@ -280,11 +280,15 @@ class OwnerVideoDL(yt_dlp.YoutubeDL):
             def _download_webpage_handle(self, url, *args, **kwargs):
                 page, handle = super()._download_webpage_handle(url, *args, **kwargs)
                 state = self._search_json(r'window\.__INITIAL_STATE__\s*=', page, 'initial state', owner.identity, default={})
-                if state.get('videoData', {}).get('bvid') not in (None, owner.identity): raise StopProof('identity_mismatch')
+                if not isinstance(state, dict): state = {}
+                video = state.get('videoData')
+                if not isinstance(video, dict): video = {}
+                if video.get('bvid') not in (None, owner.identity): raise StopProof('identity_mismatch')
                 risk = self._search_json(r'\bwindow\._riskdata_\s*=', page, 'risk', owner.identity, default={})
-                code = state.get('error', {}).get('trueCode')
+                if not isinstance(risk, dict): risk = {}
+                error_info = state.get('error')
+                code = error_info.get('trueCode') if isinstance(error_info, dict) else None
                 if code == -403: raise StopProof('login_required')
-                video = state.get('videoData', {})
                 if risk.get('v_voucher') or code == -404 or video.get('is_upower_exclusive'): raise StopProof('access_restricted')
                 owner.expected_duration = video.get('duration')
                 return page, handle
@@ -292,7 +296,7 @@ class OwnerVideoDL(yt_dlp.YoutubeDL):
                 # Reuse the bounded player response used for subtitle metadata.
                 return None
             def extract_formats(self, play_info):
-                if play_info and (play_info.get('is_preview') or any('试看' in str(value) for value in play_info.get('accept_description', []))):
+                if isinstance(play_info, dict) and (play_info.get('is_preview') or any('试看' in str(value) for value in (play_info.get('accept_description') or []))):
                     raise StopProof('access_restricted')
                 from scripts.public_video_caption_guard import mark_single_bilibili_progressive
                 return mark_single_bilibili_progressive(select_bilibili_audio_urls(super().extract_formats(play_info), play_info), play_info)
@@ -319,10 +323,14 @@ class OwnerVideoDL(yt_dlp.YoutubeDL):
             raise StopProof('budget_exceeded')
 
     def check_player(self, player):
-        status = player.get('playabilityStatus', {}).get('status')
+        if not isinstance(player, dict):
+            raise StopProof('metadata_incomplete')
+        playability = player.get('playabilityStatus')
+        status = playability.get('status') if isinstance(playability, dict) else None
         if status != 'OK':
             raise StopProof('login_required' if status == 'LOGIN_REQUIRED' else 'access_restricted' if status else 'metadata_incomplete')
-        if player.get('videoDetails', {}).get('videoId') != self.identity:
+        details = player.get('videoDetails')
+        if not isinstance(details, dict) or details.get('videoId') != self.identity:
             raise StopProof('identity_mismatch')
         self.access_verified = True
 
@@ -374,13 +382,17 @@ class OwnerVideoDL(yt_dlp.YoutubeDL):
         if len(body) > limit or self.total > MAX_TOTAL: raise StopProof('budget_exceeded')
         if parsed.hostname == 'api.bilibili.com':
             payload = json.loads(body)
-            anonymous_nav = parsed.path == '/x/web-interface/nav' and payload.get('code') == -101 and payload.get('data', {}).get('wbi_img')
+            if not isinstance(payload, dict):
+                raise StopProof('unexpected_response')
+            data = payload.get('data')
+            anonymous_nav = (parsed.path == '/x/web-interface/nav' and payload.get('code') == -101
+                             and isinstance(data, dict) and data.get('wbi_img'))
             if not anonymous_nav and payload.get('code', 0) != 0:
                 raise StopProof('login_required' if payload['code'] in (-101, 401) else 'rate_limited' if payload['code'] == 429 else 'access_restricted')
-            if isinstance(payload.get('data'), dict) and payload['data'].get('need_login_subtitle'):
+            if isinstance(data, dict) and data.get('need_login_subtitle'):
                 raise StopProof('subtitle_login_required')
-            if parsed.path == '/x/player/wbi/v2' and isinstance(payload.get('data'), dict):
-                points = payload['data'].get('view_points')
+            if parsed.path == '/x/player/wbi/v2' and isinstance(data, dict):
+                points = data.get('view_points')
                 if isinstance(points, list):
                     self.bilibili_view_points = points[:120]
         elif parsed.hostname == 'www.youtube.com' and parsed.path == '/youtubei/v1/player':

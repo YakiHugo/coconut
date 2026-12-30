@@ -6,6 +6,8 @@ and recording-scoped speaker identities belong to this module, not the provider.
 from __future__ import annotations
 
 import copy
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from contextlib import contextmanager
 import errno
 import hashlib
@@ -57,7 +59,9 @@ def _without_invalid_context(value, chunk):
         if first == 0 and last == len(words):
             continue
         if first == last or not bind_word_spans(segment):
-            return None
+            # Retain uncertain text from this extent; independently proven
+            # context at the edges of another extent can still be removed.
+            continue
         kept = words[first:last]
         segment['words'] = kept
         segment['text'] = ''.join(word['word'] for word in kept)
@@ -82,16 +86,93 @@ def validate_window_clocks(observe, chunk):
         # Preserve the text of a timed ASR window even if an individual word
         # falls outside the audio. Ownership can still use its coarse extent.
         segments = []
-        for segment in view['segments']:
+        source = view['segments']
+        for i, segment in enumerate(source):
             try:
                 validate_result({'segments': [segment]}, chunk.duration)
             except ValueError:
-                segment = dict(segment)
-                if not segment.pop('words', None):
-                    raise
-                segment.update(alignment_status='needs_review', timing_basis='audio_chunk')
-            segments.append(segment)
+                parts = _local_clock_segments(segment, chunk.duration)
+                # ASR extents can overlap. Keep newly split cues in source
+                # order, retaining the observed word times across that overlap.
+                floor = _time_range(segments[-1], chunk.duration)[0] if segments else 0.0
+                seg_start = _time_range(segment, chunk.duration)[0]
+                ceiling = (_time_range(source[i+1], chunk.duration)[0]
+                           if i+1 < len(source) else chunk.duration)
+                if seg_start < floor or ceiling < seg_start:
+                    raise ValueError('ASR segments must be ordered with text')
+                for part in reversed(parts):
+                    part['start'] = ceiling = max(floor, min(part['start'], ceiling))
+                segments.extend(parts)
+            else:
+                segments.append(segment)
         return validate_result({**view, 'segments': segments}, chunk.duration)
+
+
+def _local_clock_segments(segment, duration):
+    """Retain the longest sequence of valid word clocks in source text order."""
+    start, end = _time_range(segment, duration)
+    segment = copy.deepcopy(segment)
+    words = segment.pop('words', [])
+    if not words:
+        raise ValueError('Invalid ASR segment')
+    coarse = dict(segment, alignment_status='needs_review', timing_basis='audio_chunk')
+    if not bind_word_spans(dict(segment, words=words)):
+        return [coarse]
+
+    candidates = []
+    for i, word in enumerate(words):
+        try:
+            a, b = _time_range(word, duration)
+        except ValueError:
+            continue
+        if a >= start - .05 and b <= end + .05:
+            word.update(start=a, end=b)
+            candidates.append(i)
+    # A Fenwick tree finds the longest chain whose last start time is at
+    # most 50 ms ahead of this word. A future outlier cannot erase its suffix.
+    starts = sorted({words[i]['start'] for i in candidates})
+    best = [(0, -1)] * (len(starts) + 1)
+    parent = {}
+    for i in candidates:
+        a = words[i]['start']
+        pos = bisect_right(starts, a, key=lambda previous: previous - .05)
+        chain = (0, -1)
+        while pos:
+            chain = max(chain, best[pos])
+            pos -= pos & -pos
+        parent[i] = chain[1]
+        chain = (chain[0] + 1, i)
+        pos = bisect_left(starts, a) + 1
+        while pos < len(best):
+            best[pos] = max(best[pos], chain)
+            pos += pos & -pos
+    kept = set()
+    last = max(best)[1]
+    while last >= 0:
+        kept.add(last)
+        last = parent[last]
+
+    runs = []
+    for i, word in enumerate(words):
+        valid = i in kept
+        if not runs or runs[-1][0] != valid:
+            runs.append((valid, []))
+        runs[-1][1].append(word)
+
+    output = []
+    for i, (valid, group) in enumerate(runs):
+        text = ''.join(word['word'] for word in group)
+        if valid:
+            left = max(start, min(w['start'] for w in group))
+            output.append(dict(segment, text=text, start=left,
+                               end=max(left, max(w['end'] for w in group)), words=group))
+        else:
+            # The missing words share a coarse extent between the neighbouring
+            # observations. No individual clock is invented for them.
+            right = max(start, min(w['start'] for w in runs[i+1][1])) if i+1 < len(runs) else end
+            left = min(output[-1]['end'], right) if output else start
+            output.append(dict(coarse, text=text, start=left, end=max(left, right)))
+    return output
 
 
 class SpeakerBackend(Protocol):
@@ -145,14 +226,21 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
+def _file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size
+
+
 def _file_signature(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _file_digest(path, *, signature=None):
+def _file_digest(path, *, signature=None, identity=None):
     digest = hashlib.sha256()
     with path.open('rb') as stream:
-        if signature is not None and _file_signature(os.fstat(stream.fileno())) != signature:
+        info = os.fstat(stream.fileno())
+        if signature is not None and _file_signature(info) != signature:
+            raise ValueError('Audio changed during verification')
+        if identity is not None and _file_identity(info) != identity:
             raise ValueError('Audio changed during verification')
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(block)
@@ -167,19 +255,36 @@ class AudioFiles:
 
     def digest(self, path):
         path = Path(path)
-        signature = _file_signature(path.stat())
+        info = path.stat()
+        signature = _file_signature(info)
         previous = self._files.get(path)
         if previous and previous[0] == signature:
             return previous[1]
-        # Another worker may have linked the same PCM. Recheck the bytes on
-        # metadata changes, and never mix two different recordings in one job.
+        if path in self._links:
+            identity = _file_identity(info)
+            if identity != _file_identity(self._links[path][0]):
+                raise ValueError('Audio changed during verification')
+            # Another worker may have linked, utimed, or evicted the same PCM.
+            # Compare stable inode identity during reads and recheck bytes on
+            # metadata changes without mixing two recordings in one job.
+            digest = _file_digest(path, identity=identity)
+            observed_info = path.stat()
+            if _file_identity(observed_info) != identity:
+                raise ValueError('Audio changed during verification')
+            observed = _file_signature(observed_info)
+            if observed != signature:
+                if _file_digest(path, identity=identity) != digest:
+                    raise ValueError('Audio changed during verification')
+                observed_info = path.stat()
+                if _file_identity(observed_info) != identity:
+                    raise ValueError('Audio changed during verification')
+                observed = _file_signature(observed_info)
+            if previous and previous[1] != digest:
+                raise ValueError('Audio changed during verification')
+            self._files[path] = observed, digest
+            return digest
         digest = _file_digest(path, signature=signature)
         observed = _file_signature(path.stat())
-        if observed != signature and path in self._links:
-            signature = observed
-            if _file_digest(path, signature=signature) != digest:
-                raise ValueError('Audio changed during verification')
-            observed = _file_signature(path.stat())
         if observed != signature or (previous and previous[1] != digest):
             raise ValueError('Audio changed during verification')
         self._files[path] = signature, digest
@@ -238,23 +343,77 @@ def plan_chunks(frames, chunk_seconds=600, context_seconds=5):
             for index, start in enumerate(range(0, frames, size))]
 
 
-def plan_silence_chunks(frames, speech, chunk_seconds=240, context_seconds=5):
-    """Place each ownership boundary near the target without discarding audio."""
+def _speaker_changes(turns):
+    """Intervals between consecutive solo voices, including a direct handoff."""
+    events = {}
+    for turn in turns:
+        start, end = (round(turn[key] * SAMPLE_RATE) for key in ('start', 'end'))
+        if start >= end:
+            continue
+        voice = turn.get('speaker_id', turn.get('speaker'))
+        for point, delta in ((start, 1), (end, -1)):
+            events.setdefault(point, Counter())[voice] += delta
+    active = Counter()
+    last_voice = last_end = None
+    changes = []
+    points = sorted(events)
+    for start, end in zip(points, points[1:]):
+        active.update(events[start])
+        active = +active
+        if not active:
+            continue
+        voice = next(iter(active)) if len(active) == 1 else None
+        if voice is not None and last_voice is not None and last_voice != voice:
+            changes.append((last_end, start))
+        last_voice, last_end = voice, end
+    return changes
+
+
+def plan_silence_chunks(frames, speech, chunk_seconds=240, context_seconds=5, *, speaker_turns=None):
+    chunks, hard, _ = _silence_chunk_plan(frames, speech, chunk_seconds, context_seconds, speaker_turns)
+    return chunks, hard
+
+
+def _silence_chunk_plan(frames, speech, chunk_seconds, context_seconds, speaker_turns, *, minimum_core_frames=0):
+    """Rank solo speaker changes, then pause length, then distance from target."""
     fixed = plan_chunks(frames, chunk_seconds, context_seconds)
     target = int(chunk_seconds * SAMPLE_RATE)
     if len(fixed) == 1:
-        return fixed, set()
-    ends = [0, *(stop for _, stop in speech)]
-    starts = [*(start for start, _ in speech), frames]
-    silence = [(start+stop)//2 for start, stop in zip(ends, starts) if stop-start >= .45*SAMPLE_RATE]
+        return fixed, set(), 0
+    changes = _speaker_changes(speaker_turns or ())
+    change_starts = [start for start, _ in changes]
+    jitter = round(WORD_CLOCK_TOLERANCE * SAMPLE_RATE)
+    silence = []
+    for start, stop in zip([0, *(b for _, b in speech)], [*(a for a, _ in speech), frames]):
+        gap = stop - start
+        if gap < .45 * SAMPLE_RATE:
+            continue
+        middle = (start + stop) // 2
+        tier = 2 if gap >= SAMPLE_RATE else int(gap >= .7 * SAMPLE_RATE)
+        silence.append((middle, False, tier))
+        # Both solo voices must meet this pause. A wider unlabeled interval can
+        # contain other VAD speech between them and is not evidence of a handoff.
+        first = bisect_left(change_starts, start - jitter)
+        last = bisect_right(change_starts, stop + jitter)
+        for left, right in changes[first:last]:
+            if right <= stop + jitter:
+                point = max(left, min(middle, right))
+                silence.append((min(stop, max(start, point)), True, tier))
+
+    silence.sort()
+    points = [point for point, _, _ in silence]
     radius = min(20*SAMPLE_RATE, target//4)
-    boundaries, hard = [0], set()
-    from bisect import bisect_left, bisect_right
-    while frames - boundaries[-1] > target + radius:
-        goal = boundaries[-1] + target
-        choices = silence[bisect_left(silence, goal-radius):bisect_right(silence, goal+radius)]
+    boundaries, hard, speaker_cuts = [0], set(), 0
+    while frames - boundaries[-1] > target + radius and frames - boundaries[-1] >= 2 * minimum_core_frames:
+        # Retry windows reserve enough audio for the final subwindow as well.
+        earliest, latest = boundaries[-1] + minimum_core_frames, frames - minimum_core_frames
+        goal = min(boundaries[-1] + target, latest)
+        choices = silence[bisect_left(points, max(earliest, goal-radius)):
+                          bisect_right(points, min(latest, goal+radius))]
         if choices:
-            boundaries.append(min(choices, key=lambda cut: (abs(cut-goal), cut)))
+            point, handoff, _ = max(choices, key=lambda c: (c[1], c[2], -abs(c[0]-goal), -c[0]))
+            boundaries.append(point)
+            speaker_cuts += handoff
         else:
             boundaries.append(goal)
             hard.add(len(boundaries)-1)
@@ -264,7 +423,7 @@ def plan_silence_chunks(frames, speech, chunk_seconds=240, context_seconds=5):
     chunks = [AudioChunk(i, max(0, a-context) if i in hard else a,
                          min(frames, b+context) if i+1 in hard else b, a, b)
               for i, (a, b) in enumerate(zip(boundaries, boundaries[1:]))]
-    return chunks, hard
+    return chunks, hard, speaker_cuts
 
 
 def _wav_frames(path):
@@ -341,7 +500,9 @@ def prepare_audio(source, directory, *, max_frames=None, audio_files=None):
             for info, old in sorted(entries, key=lambda entry: entry[0].st_mtime_ns):
                 if usage + size <= budget:
                     break
-                old.unlink()
+                if old == target:
+                    continue
+                _evict_cache_entry(old)
                 usage -= info.st_size
             try:
                 local.chmod(0o600)
@@ -351,6 +512,30 @@ def prepare_audio(source, directory, *, max_frames=None, audio_files=None):
                 if error.errno != errno.EXDEV:
                     raise
         return normalized
+
+
+def _evict_cache_entry(old):
+    import fcntl
+    old.unlink(missing_ok=True)
+    parent = old.parent
+    for stale in parent.glob('vad-*.json'):
+        stale.unlink(missing_ok=True)
+    for lock_path in [parent / 'decode.lock', *parent.glob('vad-*.lock')]:
+        try:
+            fd = os.open(lock_path, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    try:
+        parent.rmdir()
+    except OSError:
+        pass
 
 
 @contextmanager
@@ -603,14 +788,14 @@ def owned_segments(result, chunk, total_frames):
             selected = [word for word in words if owns(word['start'], word['end'])]
             if not selected:
                 continue
+            trimmed = trim_word_edges(selected)
+            if not trimmed:
+                continue
             if len(selected) != len(words):
-                selected = trim_word_edges(selected)
-                if not selected:
-                    continue
-                segment['text'] = ''.join(word['word'] for word in selected)
-                segment['start'], segment['end'] = selected[0]['start'], selected[-1]['end']
+                segment['start'], segment['end'] = trimmed[0]['start'], trimmed[-1]['end']
+            segment['text'] = ''.join(word['word'] for word in trimmed)
             segment['words'] = [{**word, 'start': word['start'] + chunk.start,
-                                 'end': word['end'] + chunk.start} for word in selected]
+                                 'end': word['end'] + chunk.start} for word in trimmed]
         elif not owns(segment['start'], segment['end']):
             continue
         elif segment['start'] + chunk.start < start or segment['end'] + chunk.start > end:
@@ -715,96 +900,98 @@ def run_audio_pipeline(source: Path, backend: ASRBackend, *, work_dir=None, spea
             if minimum_duration is not None and duration + 1 < minimum_duration:
                 raise ValueError('Transcript timing extends beyond the supplied audio')
         audio = prepare_audio(source, directory, max_frames=max_decoded_frames, audio_files=audio_files)
-        frames = _wav_frames(audio)
-        check_duration(frames)
-        chunks = plan_chunks(frames, chunk_seconds, context_seconds)
-        output, languages, warnings, speaker_turns = [], [], [], []
-        previous = None
-        seam_cues, seam_evidence = [], []
-        voice_key = _digest(speaker_backend.cache_key)[:16] if speaker_backend else ''
-        identity_key = _digest({'voice_key': voice_key, 'threshold': speaker_threshold,
-                                'margin': speaker_margin})[:16]
-        for chunk in chunks:
-            check_cancel()
-            if progress:
-                progress(chunk.index, len(chunks))
-            request_id = _digest({'manifest': manifest, 'chunk': asdict(chunk)})
-            cache = directory / f'asr-{chunk.index:05d}.json'
-            voice_cache = directory / f'voices-{voice_key}-{chunk.index:05d}.json'
-            path = directory / f'chunk-{chunk.index:05d}.wav'
-            try:
-                pcm = None
-                if cache.exists():
-                    raw = validate_result(json.loads(cache.read_text()), chunk.duration)
-                else:
-                    pcm = write_chunk(audio, chunk, path)
-                    raw = validate_result(recognize_window(backend, path, request_id, chunk), chunk.duration)
-                    check_cancel()
-                    save_document(raw, cache)
-                segments = owned_segments(raw, chunk, frames)
-                if previous:
-                    from seam_recovery import recover_seam
-                    recovered, evidence = recover_seam(previous[0], previous[1], raw, chunk)
-                    seam_cues.extend(recovered)
-                    seam_evidence.extend(evidence)
-                    save_document({'version': 'seam-consensus-v1', 'decisions': evidence},
-                                  directory / f'seam-{previous[1].index:05d}-{chunk.index:05d}.json')
-                previous = (raw, chunk)
-                if raw.get('language'):
-                    languages.append(raw['language'])
-                if raw.get('alignment_warning'):
-                    warnings.append(raw['alignment_warning'])
-                if speaker_backend:
-                    if voice_cache.exists():
-                        voices = validate_voices(json.loads(voice_cache.read_text()), chunk.duration)
+        try:
+            frames = _wav_frames(audio)
+            check_duration(frames)
+            chunks = plan_chunks(frames, chunk_seconds, context_seconds)
+            output, languages, warnings, speaker_turns = [], [], [], []
+            previous = None
+            seam_cues, seam_evidence = [], []
+            voice_key = _digest(speaker_backend.cache_key)[:16] if speaker_backend else ''
+            identity_key = _digest({'voice_key': voice_key, 'threshold': speaker_threshold,
+                                    'margin': speaker_margin})[:16]
+            for chunk in chunks:
+                check_cancel()
+                if progress:
+                    progress(chunk.index, len(chunks))
+                request_id = _digest({'manifest': manifest, 'chunk': asdict(chunk)})
+                cache = directory / f'asr-{chunk.index:05d}.json'
+                voice_cache = directory / f'voices-{voice_key}-{chunk.index:05d}.json'
+                path = directory / f'chunk-{chunk.index:05d}.wav'
+                try:
+                    pcm = None
+                    if cache.exists():
+                        raw = validate_result(json.loads(cache.read_text()), chunk.duration)
                     else:
-                        if pcm is None:
-                            write_chunk(audio, chunk, path)
-                        voices = validate_voices(speaker_backend.analyze(path), chunk.duration)
+                        pcm = write_chunk(audio, chunk, path)
+                        raw = validate_result(recognize_window(backend, path, request_id, chunk), chunk.duration)
                         check_cancel()
-                        save_document(voices, voice_cache)
-                    turns = []
-                    for turn in voices['turns']:
-                        a, b = _time_range(turn, chunk.duration)
-                        turns.append({**turn, 'speaker': str(turn['speaker']),
-                                      'start': a + chunk.start, 'end': b + chunk.start})
-                    decisions = registry.resolve(voices['evidence'], voices['embedding_model'])
-                    label_segments(segments, turns, decisions)
-                    for turn in turns:
-                        decision = decisions.get(turn['speaker'], {})
-                        identifier = decision.get('speaker_id')
-                        start = max(turn['start'], chunk.core_start_frame / SAMPLE_RATE)
-                        end = min(turn['end'], chunk.core_end_frame / SAMPLE_RATE)
-                        if end > start:
-                            # Unknown competing speech must survive speaker-only
-                            # replay too; otherwise overlap becomes false certainty.
-                            speaker_turns.append({'start': start, 'end': end,
-                                'speaker': identifier or f'unresolved:{chunk.index}:{turn["speaker"]}',
-                                'speaker_id': identifier,
-                                'speaker_status': decision.get('status', 'insufficient_audio')})
-                    save_document({'chunk': asdict(chunk), 'decisions': decisions},
-                                  directory / f'identity-{identity_key}-{chunk.index:05d}.json')
-                output.extend(segments)
-            finally:
-                path.unlink(missing_ok=True)
-        check_cancel()
-        output = stitch_segments(output)
-        speaker_count = len(registry.voices)
-        # Recovered words have unverified clocks: never inherit a neighboring
-        # speaker or enter heuristic duplicate removal. Raw ASR caches are intact.
-        output = sorted(output + seam_cues, key=lambda item: (item['start'], item['end']))
-        for segment in output:
-            normalize_word_clocks(segment)
-        check_cancel()
-        languages = list(dict.fromkeys(languages))
-        audio_files.release_pcm()
-        return {'language': languages[0] if len(languages) == 1 else None, 'languages': languages,
-                'segments': output, 'speaker_turns': speaker_turns,
-                'seam_recovery': seam_evidence,
-                'alignment_warning': '; '.join(dict.fromkeys(warnings)) or None,
-                'pipeline': {'version': VERSION, 'chunks': len(chunks), 'duration': frames / SAMPLE_RATE,
-                             'speaker_count': speaker_count,
-                             'speaker_method': 'recording-acoustic-v1' if speaker_backend else 'unavailable'}}
+                        save_document(raw, cache)
+                    segments = owned_segments(raw, chunk, frames)
+                    if previous:
+                        from seam_recovery import recover_seam
+                        recovered, evidence = recover_seam(previous[0], previous[1], raw, chunk)
+                        seam_cues.extend(recovered)
+                        seam_evidence.extend(evidence)
+                        save_document({'version': 'seam-consensus-v1', 'decisions': evidence},
+                                      directory / f'seam-{previous[1].index:05d}-{chunk.index:05d}.json')
+                    previous = (raw, chunk)
+                    if raw.get('language'):
+                        languages.append(raw['language'])
+                    if raw.get('alignment_warning'):
+                        warnings.append(raw['alignment_warning'])
+                    if speaker_backend:
+                        if voice_cache.exists():
+                            voices = validate_voices(json.loads(voice_cache.read_text()), chunk.duration)
+                        else:
+                            if pcm is None:
+                                write_chunk(audio, chunk, path)
+                            voices = validate_voices(speaker_backend.analyze(path), chunk.duration)
+                            check_cancel()
+                            save_document(voices, voice_cache)
+                        turns = []
+                        for turn in voices['turns']:
+                            a, b = _time_range(turn, chunk.duration)
+                            turns.append({**turn, 'speaker': str(turn['speaker']),
+                                          'start': a + chunk.start, 'end': b + chunk.start})
+                        decisions = registry.resolve(voices['evidence'], voices['embedding_model'])
+                        label_segments(segments, turns, decisions)
+                        for turn in turns:
+                            decision = decisions.get(turn['speaker'], {})
+                            identifier = decision.get('speaker_id')
+                            start = max(turn['start'], chunk.core_start_frame / SAMPLE_RATE)
+                            end = min(turn['end'], chunk.core_end_frame / SAMPLE_RATE)
+                            if end > start:
+                                # Unknown competing speech must survive speaker-only
+                                # replay too; otherwise overlap becomes false certainty.
+                                speaker_turns.append({'start': start, 'end': end,
+                                    'speaker': identifier or f'unresolved:{chunk.index}:{turn["speaker"]}',
+                                    'speaker_id': identifier,
+                                    'speaker_status': decision.get('status', 'insufficient_audio')})
+                        save_document({'chunk': asdict(chunk), 'decisions': decisions},
+                                      directory / f'identity-{identity_key}-{chunk.index:05d}.json')
+                    output.extend(segments)
+                finally:
+                    path.unlink(missing_ok=True)
+            check_cancel()
+            output = stitch_segments(output)
+            speaker_count = len(registry.voices)
+            # Recovered words have unverified clocks: never inherit a neighboring
+            # speaker or enter heuristic duplicate removal. Raw ASR caches are intact.
+            output = sorted(output + seam_cues, key=lambda item: (item['start'], item['end']))
+            for segment in output:
+                normalize_word_clocks(segment)
+            check_cancel()
+            languages = list(dict.fromkeys(languages))
+            return {'language': languages[0] if len(languages) == 1 else None, 'languages': languages,
+                    'segments': output, 'speaker_turns': speaker_turns,
+                    'seam_recovery': seam_evidence,
+                    'alignment_warning': '; '.join(dict.fromkeys(warnings)) or None,
+                    'pipeline': {'version': VERSION, 'chunks': len(chunks), 'duration': frames / SAMPLE_RATE,
+                                 'speaker_count': speaker_count,
+                                 'speaker_method': 'recording-acoustic-v1' if speaker_backend else 'unavailable'}}
+        finally:
+            audio_files.release_pcm()
 
 
 class _directory:

@@ -25,11 +25,25 @@ export function Library({store,onOpenSource,onOpenMatch}:{
  const [managing,setManaging]=useState(false);
  const state=useSyncExternalStore(store.subscribe,store.getSnapshot),[query,setQuery]=useState(sessions.get(store)?.query||''),[scope,setScope]=useState(sessions.get(store)?.scope||'title'),[mode,setMode]=useState(sessions.get(store)?.mode||'documents'),[selected,setSelected]=useState<string[]>(sessions.get(store)?.documents===state.documents?sessions.get(store)?.selected||[]:[]),[title,setTitle]=useState('精选记录'),[limit,setLimit]=useState(sessions.get(store)?.limit||100),[removing,setRemoving]=useState<string|null>(null);
  useEffect(()=>{sessions.set(store,{query,scope,mode,limit,selected,sourceKey:sourceKey.current,documents:state.documents});},[store,query,scope,mode,limit,selected,state.documents]);
- const [,refreshSearch]=useState(0);
+ const [searchTick,refreshSearch]=useState(0);
+ const [searchState,setSearchState]=useState<{job:any;query:string;scope:string;documents:readonly Document[]}|null>(null);
+ const [notebookState,setNotebookState]=useState<{job:any;query:string;documents:readonly Document[]}|null>(null);
  const [search]=useState(()=>core().createLibrarySearch({getDocuments:()=>store.getSnapshot().documents,getRevision:()=>store.getSnapshot().documents,onChange:()=>refreshSearch(value=>value+1)}));
  const [notebook]=useState(()=>core().createLibraryNotebookSearch({getDocuments:()=>store.getSnapshot().documents,getRevision:()=>store.getSnapshot().documents,onChange:()=>refreshSearch(value=>value+1)}));
+ useEffect(()=>{
+  if(mode==='documents'){
+   notebook.cancel();setNotebookState(null);
+   const next=search.request(query,'all',scope);
+   setSearchState(prev=>prev&&prev.job===next&&prev.query===query&&prev.scope===scope&&prev.documents===state.documents?prev:{job:next,query,scope,documents:state.documents});
+  }else{
+   search.cancel();setSearchState(null);
+   const next=notebook.request(query,'all');
+   setNotebookState(prev=>prev&&prev.job===next&&prev.query===query&&prev.documents===state.documents?prev:{job:next,query,documents:state.documents});
+  }
+ },[mode,query,scope,state.documents,search,notebook,searchTick]);
  useEffect(()=>()=>{search.cancel();notebook.cancel();},[search,notebook]);
- const searchJob=mode==='documents'?search.request(query,'all',scope):null,notebookJob=mode==='notebook'?notebook.request(query,'all'):null;
+ const searchJob=mode==='documents'&&searchState&&searchState.query===query&&searchState.scope===scope&&searchState.documents===state.documents?searchState.job:null;
+ const notebookJob=mode==='notebook'&&notebookState&&notebookState.query===query&&notebookState.documents===state.documents?notebookState.job:null;
  const captures:NotebookCapture[]=notebookJob?.pending?[]:notebookJob?.captures||[];
  useEffect(()=>{const key=returnFocus.current;if(mode!=='notebook'||!key||notebookJob?.pending)return;const button=[...host.current?.querySelectorAll<HTMLButtonElement>('[data-notebook-source]')||[]].find(node=>node.dataset.notebookSource===key);if(button){const frame=requestAnimationFrame(()=>{if(button.isConnected){returnFocus.current=undefined;button.focus();}});return()=>cancelAnimationFrame(frame);}},[mode,notebookJob?.pending,captures]);
  const needle = query.trim().toLocaleLowerCase();
@@ -78,7 +92,7 @@ export function Library({store,onOpenSource,onOpenMatch}:{
  };
  const isNotebook = mode === 'notebook';
  const backupCount = managing ? backupSelection.visibleCount(state.documents) : 0;
- const pending = searchJob?.pending || notebookJob?.pending;
+ const pending = isNotebook ? (!notebookJob || notebookJob.pending) : (!searchJob || searchJob.pending);
  const resultCount = isNotebook ? captures.length : docs.length;
 
  return <section className="library-page" ref={host} aria-labelledby="library-title">
@@ -162,4 +176,4 @@ export function Library({store,onOpenSource,onOpenMatch}:{
     {resultCount > limit && <button type="button" className="library-secondary" onClick={() => setLimit(old => old + 100)}>显示更多</button>}
  </section>;
 }
-export function Collection({store,document:doc}:{store:AppStore;document:Document}){const items=(doc.items||[]) as any[];const save=(next:any[])=>void store.commitDocument({...doc,items:next},{key:doc.key,revision:store.getRevision(doc.key)});return <section><h1>{doc.title}</h1><button onClick={()=>download(doc.title+'.md',core().readingCollectionMarkdown(doc,store.getSnapshot().documents))}>导出精选 Markdown</button><button onClick={()=>download(doc.title+'.json',JSON.stringify(doc))}>导出精选 JSON</button><ol>{items.map((item,index)=><li key={item.id}><h2>{item.snapshot.title}</h2><p>{item.snapshot.text}</p><p>{item.snapshot.note}</p><small>{item.created_at} · {core().readingCollectionItemState(item,store.getSnapshot().documents).status==='missing'?'来源标识已不在书架':'历史快照'}</small><button disabled={!index} onClick={()=>{const next=[...items];[next[index-1],next[index]]=[next[index],next[index-1]];save(next);}}>上移</button><button disabled={index===items.length-1} onClick={()=>{const next=[...items];[next[index+1],next[index]]=[next[index],next[index+1]];save(next);}}>下移</button><button onClick={()=>save(items.filter(value=>value!==item))}>移除精选条目</button></li>)}</ol></section>;}
+export function Collection({store,document:doc}:{store:AppStore;document:Document}){const items=(doc.items||[]) as any[];const safeTitle=(doc.title||'collection').replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g,'_')||'collection';const save=(next:any[])=>void store.commitDocument({...doc,items:next},{key:doc.key,revision:store.getRevision(doc.key)});return <section><h1>{doc.title}</h1><button onClick={()=>download(safeTitle+'.md',core().readingCollectionMarkdown(doc,store.getSnapshot().documents))}>导出精选 Markdown</button><button onClick={()=>download(safeTitle+'.json',JSON.stringify(doc))}>导出精选 JSON</button><ol>{items.map((item,index)=><li key={item.id}><h2>{item.snapshot.title}</h2><p>{item.snapshot.text}</p><p>{item.snapshot.note}</p><small>{item.created_at} · {core().readingCollectionItemState(item,store.getSnapshot().documents).status==='missing'?'来源标识已不在书架':'历史快照'}</small><button disabled={!index} onClick={()=>{const next=[...items];[next[index-1],next[index]]=[next[index],next[index-1]];save(next);}}>上移</button><button disabled={index===items.length-1} onClick={()=>{const next=[...items];[next[index+1],next[index]]=[next[index],next[index+1]];save(next);}}>下移</button><button onClick={()=>save(items.filter(value=>value!==item))}>移除精选条目</button></li>)}</ol></section>;}

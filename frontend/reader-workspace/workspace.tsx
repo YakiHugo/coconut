@@ -429,7 +429,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         if(!keyboardHelp)return;
         const previous=document.activeElement as HTMLElement|null,dialog=helpDialog.current,close=helpClose.current;
         // The browser owns top-layer background exclusion; React owns its lifetime.
-        dialog?.showModal();close?.focus();
+        if(dialog&&!dialog.open)dialog.showModal();close?.focus();
         return()=>{const restore=document.activeElement===close||document.activeElement===dialog||document.activeElement===document.body; if(dialog?.open)dialog.close();if(restore&&previous?.isConnected)previous.focus({preventScroll:true});};
     },[keyboardHelp]);
     const pendingSearchReturn=useRef(false);
@@ -619,16 +619,20 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
     };
     const requestSelectionAi=(intent:'understand'|'translate')=>{
         if(!selection||selection.revision!==revision||busy||anyDirty)return;
-        aiReturn.current={selection:{...selection},cues:selection.cueIds.map(id=>({id,text:doc.segments.find(cue=>cue.id===id)!.text,speaker:doc.segments.find(cue=>cue.id===id)!.speaker||null})),mode,query,position};
+        const found=selection.cueIds.map(id=>doc.segments.find(cue=>cue.id===id));
+        if(found.some(cue=>!cue))return;
+        const cues=found as ReaderCue[];
+        aiReturn.current={selection:{...selection},cues:cues.map(cue=>({id:cue.id,text:cue.text,speaker:cue.speaker||null})),mode,query,position};
         onRequestAi({key:doc.key,revision,intent,text:selection.text,cueIds:selection.cueIds,scope:{kind:'exact_source_selection',from:selection.from,to:selection.to,separators:selection.separators,cueIds:selection.cueIds}});
         window.getSelection()?.removeAllRanges();setSelection(null);
     };
     const excerpt = async () => {
         if (!selection || selection.revision !== revision)
             return;
-        const cues = selection.cueIds.map(id => doc.segments.find(c => c.id === id)!);
-        if (cues.some(c => !c))
+        const found = selection.cueIds.map(id => doc.segments.find(c => c.id === id));
+        if (found.some(c => !c))
             return;
+        const cues = found as ReaderCue[];
         try {
             const record = domain().exactExcerptSnapshot(doc, cues, selection.separators, selection.from, selection.to, { id: crypto.randomUUID(), createdAt: new Date().toISOString() });
             if (domain().exactExcerptDuplicate(doc, record)) {
