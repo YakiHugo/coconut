@@ -192,3 +192,43 @@ class RecordingSpeakerTest(unittest.TestCase):
         result = list(_stable_activity(activity, 0, 105, 100))
         self.assertEqual([span for span in result if len(span[2]) == 2], [(65, 85, (0, 1))])
         self.assertIn((29, 65, (0,)), result)
+
+    def test_acoustic_windows_batch_dynamic_onnx_inputs_with_identical_results(self):
+        import sys
+        import tempfile
+        import wave
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import numpy as np
+        from audio_speakers import _acoustic_windows
+
+        def run_with_shape(shape):
+            session = Mock()
+            session.get_modelmeta.return_value.custom_metadata_map = dict(
+                model_type='pyannote-segmentation-3.0', num_classes='7', sample_rate='16000',
+                window_size='1600', receptive_field_shift='160', receptive_field_size='320')
+            session.get_inputs.return_value = [SimpleNamespace(name='pcm', shape=shape)]
+            def infer(_out, feed):
+                batch = feed['pcm']
+                out = np.zeros((batch.shape[0], 10, 7), dtype=np.float32)
+                out[:, :, 1] = 1.0
+                return [out]
+            session.run.side_effect = infer
+            ort = SimpleNamespace(SessionOptions=SimpleNamespace, InferenceSession=Mock(return_value=session))
+            samples = np.arange(12000, dtype='<i2')
+            with tempfile.TemporaryDirectory() as directory:
+                directory = Path(directory)
+                audio = directory / 'audio.wav'
+                with wave.open(str(audio), 'wb') as wav:
+                    wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+                    wav.writeframes(samples.tobytes())
+                with patch.dict(sys.modules, {'onnxruntime': ort, 'sherpa_onnx': Mock()}):
+                    blocks = list(_acoustic_windows(audio, directory, 'segment', 'embed', lambda: None, lambda i, n: None))
+            return blocks, session.run.call_count
+
+        dynamic_blocks, dynamic_calls = run_with_shape(['N', 1, 'T'])
+        fixed_blocks, fixed_calls = run_with_shape([1, 1, 1600])
+        self.assertEqual(dynamic_blocks, fixed_blocks)
+        self.assertEqual(fixed_calls, 10)
+        self.assertEqual(dynamic_calls, 2)
