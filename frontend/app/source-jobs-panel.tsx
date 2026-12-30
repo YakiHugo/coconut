@@ -95,7 +95,7 @@ export function SourceJobsPanel({store,currentKey,taskHost,panelHost,processingH
   return()=>{active=false;attachment.abort();events?.close();clearTimeout(timer);refreshCurrent.current=null;generation.current++;};
  },[enabled,client.generation,client.identity,currentKey,source,store]);
  useEffect(()=>{if(!saveState.dirty&&!saveState.save.unsaved)refreshCurrent.current?.();},[saveState.dirty,saveState.save.unsaved]);
- useEffect(()=>{onTasksChange({total:jobs.length,running:jobs.filter(job=>['queued','running'].includes(job.state)).length,attention:jobs.filter(job=>['failed','interrupted','language_required'].includes(job.state)||job.state==='ready'&&!job.automatic&&job.kind!=='download').length});},[jobs,onTasksChange]);
+ useEffect(()=>{onTasksChange({total:jobs.length,running:jobs.filter(job=>['queued','running'].includes(job.state)).length,attention:jobs.filter(job=>['failed','interrupted','language_required'].includes(job.state)||job.state==='ready'&&job.resultAvailable===true&&!(job.kind!=='align'&&doc?.segments.length)).length});},[jobs,doc?.segments.length,onTasksChange]);
  // A published transcript has a durable server-side review receipt. Restoring
  // the panel after navigation must never submit the manuscript a second time.
  const published=jobs.find(item=>item.documentKey===currentKey&&item.state==='ready'&&item.id===doc?.source_workflow_job);

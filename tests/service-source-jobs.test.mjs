@@ -242,16 +242,19 @@ test('transcription receives episode title and participant names from source ide
  assert.equal(captured.title,'对话张元');assert.deepEqual(captured.hotwords,['张元','陈旌','Manus']);
  assert.deepEqual(captured.nameCorrections,{'张源':'张元','陈晶':'陈旌'});
 });
-test('configured post-ASR review runs after recognition and retains usable original output on model failure',async t=>{
- for(const fail of [false,true]){
-  let recognitions=0,reviews=0;
-  const reviewer=createTranscriptReviewer({providers:{structured:async()=>{reviews++;if(fail)throw Error('CLI unavailable');return {edits:[{cue_id:'a',original:'刘源',replacement:'刘元',category:'entity',basis:'节目标题'}],issues:[]};}}});
-  const f=await fixture(t,{reviewer,reviewProvider:'kimi',transcriber:{profile:{backend:'authored'},status:async()=>({available:true}),run:async({workDirectory})=>{recognitions++;await writeFile(path.join(workDirectory,'result.json'),JSON.stringify({schema_version:1,title:'对话刘元',segments:[{id:'a',start:0,end:1,text:'刘源来了',speaker:null}]}));}}});
-  commit(f.library,{...doc,title:'对话刘元'});await f.media.save(doc.key,f.media.owner(doc.key).source,Readable.from(['authored audio']),{type:'audio/mpeg',name:'source.mp3'});
-  const job=await f.create('transcribe');await until(()=>f.jobs.get(job.id),j=>j.state==='ready');const result=(await f.jobs.result(job.id)).ingestion.transcript.document;
-  assert.equal(result.segments[0].text,fail?'刘源来了':'刘元来了');assert.equal(result.provenance.review_status,fail?'pending':'automatic_unreviewed:1;issues:0');
-  const original=JSON.parse(await readFile(path.join(f.directory,'jobs',job.id,'original-asr.json'),'utf8'));assert.equal(original.segments[0].text,'刘源来了');assert.equal(recognitions,1);assert.equal(reviews,1);
- }
+test('transcribe never runs unconsented inline review even when a default reviewProvider is configured',async t=>{
+ let recognitions=0,reviews=0;
+ const reviewer={
+  prepareContext:async d=>{reviews++;return d;},
+  identifySpeakers:async d=>{reviews++;return d;},
+  review:async d=>{reviews++;return {result:d};},
+ };
+ const f=await fixture(t,{reviewer,reviewProvider:'kimi',transcriber:{profile:{backend:'authored'},status:async()=>({available:true}),run:async({workDirectory})=>{recognitions++;await writeFile(path.join(workDirectory,'result.json'),JSON.stringify({schema_version:1,title:'对话刘元',segments:[{id:'a',start:0,end:1,text:'刘源来了',speaker:null}]}));}}});
+ commit(f.library,{...doc,title:'对话刘元'});await f.media.save(doc.key,f.media.owner(doc.key).source,Readable.from(['authored audio']),{type:'audio/mpeg',name:'source.mp3'});
+ const job=await f.create('transcribe');await until(()=>f.jobs.get(job.id),j=>j.state==='ready');
+ const result=(await f.jobs.result(job.id)).ingestion.transcript.document;
+ assert.equal(result.segments[0].text,'刘源来了');
+ assert.equal(recognitions,1);assert.equal(reviews,0);
 });
 test('failed stages retry the same work directory; cancellation and restart never rerun automatically',async t=>{
  let runs=0,work,waiting=false;
@@ -329,17 +332,19 @@ test('switching Qwen to MOSS creates a new task and cannot retry the old profile
  assert.equal((await f.jobs.result(second.id)).ingestion.transcript.document.provenance.backend,'moss-mlx');
  assert.deepEqual(JSON.parse(await readFile(path.join(work[0],'authored-qwen-checkpoint.json'),'utf8')),{backend:'qwen-mlx'});
 });
-test('publisher roster reaches ASR before recognition and provider failure retains local ASR',async t=>{
+test('consented publisher roster reaches ASR before recognition without blocking on inline review',async t=>{
  for(const unavailable of [false,true]){
   const steps=[];
-  const reviewer={prepareContext:async d=>{steps.push('context');if(unavailable)throw Error('CLI unavailable');return {...d,speaker_identity_evidence:{expected_speakers:2,speakers:[{name:'张元'}]},transcription_glossary:[{term:'Manus',source:'publisher'}]};},identifySpeakers:async d=>{steps.push('identity');return {...d,segments:d.segments.map(s=>({...s,speaker:'张元（嘉宾）'}))};},review:async d=>{steps.push('review');return {result:d};}};
+  const reviewer={prepareContext:async d=>{steps.push('context');if(unavailable)throw Error('CLI unavailable');return {...d,speaker_identity_evidence:{expected_speakers:2,speakers:[{name:'张元'}]},transcription_glossary:[{term:'Manus',source:'publisher'}]};},identifySpeakers:async()=>{steps.push('identity');throw Error('inline identity must not block ASR');},review:async()=>{steps.push('review');throw Error('inline review must not block ASR');}};
   const context={source_url:doc.source_url,platform:'xiaoyuzhou',show:'测试播客',description:'嘉宾张元，话题 Manus。'};
   const f=await fixture(t,{reviewer,reviewProvider:'codex',transcriber:{profile:{backend:'authored'},status:async()=>({available:true}),run:async request=>{steps.push('asr');assert.deepEqual(request.context,unavailable?context:{...context,participants:[{name:'张元',role:''}]});assert.deepEqual(request.hotwords,unavailable?[]:['张元','Manus']);assert.equal(request.speakerCount,unavailable?undefined:2);await writeFile(path.join(request.workDirectory,'result.json'),JSON.stringify({schema_version:1,title:'Authored',segments:[{id:'a',start:0,end:1,text:'原识别',speaker_id:'speaker-0001'}]}));}}});
   commit(f.library,{...doc,transcription_context:context});
-  await f.media.save(doc.key,f.media.owner(doc.key).source,Readable.from(['ID3 authored']),{type:'audio/mpeg',name:'source.mp3'});const job=await f.create('transcribe');await until(()=>f.jobs.get(job.id),j=>j.state==='ready');
+  await f.media.save(doc.key,f.media.owner(doc.key).source,Readable.from(['ID3 authored']),{type:'audio/mpeg',name:'source.mp3'});
+  const job=await f.jobs.create({protocolVersion:1,operation_id:randomUUID(),libraryId:f.library.describe().epoch,key:doc.key,source:f.media.owner(doc.key).source,kind:'transcribe',consent:true,after_transcription_review:'codex'});
+  await until(()=>f.jobs.get(job.id),j=>j.state==='ready');
   const result=(await f.jobs.result(job.id)).ingestion.transcript.document;
-  assert.deepEqual(steps,['context','asr','identity','review']);assert.equal(result.segments[0].speaker,'张元（嘉宾）');assert.deepEqual(result.transcription_context,context);
-  const original=JSON.parse(await readFile(path.join(f.directory,'jobs',job.id,'original-asr.json'),'utf8'));assert.equal(original.segments[0].speaker,undefined);
+  assert.deepEqual(steps,['context','asr']);assert.equal(result.segments[0].text,'原识别');assert.deepEqual(result.transcription_context,context);
+  if(!unavailable)assert.deepEqual(result.speaker_identity_evidence,{expected_speakers:2,speakers:[{name:'张元'}]});
  }
 });
 
