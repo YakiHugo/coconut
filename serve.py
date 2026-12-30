@@ -21,8 +21,6 @@ from import_jobs import (ImportJobs, UPLOAD_MEDIA_TYPES, InvalidUploadOperation,
                          UploadOperationConflict, validate_upload_operation)
 from local_asr import executor_status
 from subtitle_import import validate_video_url
-from language_tools import LocalTranslator
-from ai_reader import subscription_status, codex_status, ask, subscription_translate
 
 # Local implementation resource boundaries, not provider limits.
 MAX_UPLOAD = 200 * 1024 * 1024
@@ -201,8 +199,6 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, {'local_worker': True, 'paid_processing': False, 'max_upload_bytes': MAX_UPLOAD})
             if path == '/api/ingestion-executor/status':
                 return self._json(200, executor_status())
-            if path == '/api/language-tools':
-                return self._json(200, {'ask_exact_selection': 1, 'translation_models': self.server.translator.available(), 'ai': {'codex': codex_status(), 'claude': subscription_status()}})
             if path == '/api/jobs':
                 return self._json(200, {'jobs': self.jobs.list()})
             match = re.fullmatch(r'/api/ingestion-executor/operations/([^/]+)', path)
@@ -219,7 +215,7 @@ class Handler(SimpleHTTPRequestHandler):
             match = re.fullmatch(r'/api/jobs/([a-f0-9]{32})(/result)?', path)
             if match:
                 return self._json(200, self.jobs.result(match[1]) if match[2] else self.jobs.get(match[1]))
-            if path not in ('/', '/index.html', '/summary.js', '/interview.js', '/editions.js', '/task-client.js', '/client-capabilities.js', '/core.js', '/passages.js', '/passage-playback.js', '/library-store.js', '/indexeddb-document-adapter.js', '/canonical-library.js', '/storage-provider.js', '/react-app.js', '/react-app.css', '/coconut-mark.png'):
+            if path not in ('/', '/index.html', '/summary.js', '/interview.js', '/editions.js', '/task-client.js', '/client-capabilities.js', '/core.js', '/passages.js', '/passage-playback.js', '/library-store.js', '/canonical-library.js', '/storage-provider.js', '/react-app.js', '/react-app.css', '/coconut-mark.png'):
                 return self._json(404, {'error': 'Not found'})
             if self.command == 'HEAD':
                 super().do_HEAD()
@@ -312,23 +308,12 @@ class Handler(SimpleHTTPRequestHandler):
                 if not created:
                     discard_uncommitted_upload(self.jobs, identifier, source)
                 return self._json(201 if created else 200, job)
-            limit = 1024 * 1024 if parsed.path in ('/api/translate','/api/ask','/api/translate-subscription') else MAX_JSON
-            if media != 'application/json' or length < 0 or length > limit:
+            if media != 'application/json' or length < 0 or length > MAX_JSON:
                 return self._json(400, {'error': 'Use a small JSON request'})
             body = self.rfile.read(length)
             data = json.loads(body) if body else {}
             if not isinstance(data, dict):
                 raise ValueError('Expected an object')
-            if parsed.path == '/api/translate':
-                if not isinstance(data.get('allow_download', False), bool): raise ValueError('allow_download must be boolean')
-                translated = self.server.translator.translate(data.get('source'), data.get('target'), data.get('segments'), data.get('allow_download', False))
-                return self._json(200, {'translations': translated})
-            if parsed.path == '/api/translate-subscription':
-                if data.get('consent') is not True: raise ValueError('Explicit subscription data/usage consent is required')
-                return self._json(200, {'translations':subscription_translate(data.get('source'),data.get('target'),data.get('segments'),data.get('provider','codex'),context=data.get('context'),glossary=data.get('glossary'),memory=data.get('memory'),model=data.get('model'))})
-            if parsed.path == '/api/ask':
-                if data.get('consent') is not True: raise ValueError('Explicit subscription data/usage consent is required')
-                return self._json(200, ask(data.get('question'), data.get('language'), data.get('segments'), data.get('provider', 'codex'),model=data.get('model'),**({'exact_selection':data['exact_selection']} if 'exact_selection' in data else {})))
             if parsed.path == '/api/jobs':
                 url = data.get('url')
                 if not isinstance(url, str):
@@ -347,8 +332,6 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(409, {'error': str(error), 'code': 'upload_operation_mismatch'})
         except sqlite3.Error:
             self._json(503, {'error': 'Upload storage is temporarily unavailable', 'code': 'storage_unavailable'})
-        except ImportError:
-            self._json(400, {'error':'本地翻译依赖未安装，请重新运行 install.sh'})
         except (ValueError, TypeError, OSError) as error:
             self._json(400, {'error': str(error)[:300]})
         except KeyError:
@@ -358,7 +341,6 @@ class Handler(SimpleHTTPRequestHandler):
 def build_server(directory: Path, port: int = 8080):
     jobs = ImportJobs(directory)
     server = ThreadingHTTPServer(('127.0.0.1', port), partial(Handler, jobs=jobs))
-    server.translator = LocalTranslator(directory / 'translation-models')
     try:
         jobs.start()
     except Exception:

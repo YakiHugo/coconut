@@ -12,6 +12,8 @@ __pycache__/
 *.pt
 *.onnx
 .cache/
+models/
+experiments/
 
 # Audio / video / transcript outputs
 *.wav
