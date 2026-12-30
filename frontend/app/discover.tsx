@@ -224,7 +224,7 @@ export function Discover({ store }: {
     </div>
     {busy&&<div className="source-hint"><span role="status" className="source-progress"><span aria-hidden="true"/>正在读取来源…</span></div>}
     <ReadingReviewChoice value={reviewChoice} when="取得文字稿后" disabled={busy||attaching}/>
-    {combinedAvailable&&<button type="button" disabled={busy||attaching||!parsedLink} onClick={()=>submitLink(true)}>获取原声并转录</button>}
+    {combinedAvailable&&parsedLink&&<button type="button" disabled={busy||attaching} onClick={()=>submitLink(true)}>获取原声并转录</button>}
   </form>
   {localImport.view}
   </div>

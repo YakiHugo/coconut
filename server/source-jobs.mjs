@@ -233,7 +233,8 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
    if(value.kind==='captions'){await fetchAuthorCaptions(value,signal,setPhase);return;}
    requireMissingTranscript(value.kind,libraryStore.get(value.document_key).document);
    const initial=JSON.parse(value.operation||'{}'),contextDirectory=path.join(directory,value.id,'context');
-   const contextOptions={...initial.review,provider:initial.review?.provider||initial.after_transcription_review,
+   const contextOptions={provider:initial.after_transcription_review||'',
+    ...(initial.after_transcription_review&&initial.after_transcription_review===reviewProvider&&reviewModel?{model:reviewModel}:{}),
     directory:contextDirectory,signal};
    const prefetch=(document,snapshot)=>{
     const candidate={...document,...snapshot},key=JSON.stringify([candidate.title,candidate.transcription_context,
@@ -318,10 +319,14 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
      if(!signal.aborted&&!closing){
       const current=libraryStore.get(value.document_key);
       const video=videoSource(current.document);
-      if(autoDownload(value)&&video&&current.document.title===videoTitle(video)&&typeof media.source?.title==='string'&&media.source.title.trim()){
-       trackCommit(value,current,{...current.document,title:media.source.title,
-        ...(media.source.duration?{media_duration:media.source.duration}:{}),
-        ...(context?.source_url===current.document.source_url?{transcription_context:context}:{})},{processing:false});
+      const nextTitle=autoDownload(value)&&video&&current.document.title===videoTitle(video)&&typeof media.source?.title==='string'&&media.source.title.trim()?media.source.title:null;
+      const nextContext=context?.source_url===current.document.source_url&&!current.document.transcription_context?context:null;
+      const nextDuration=media.source?.duration&&!current.document.media_duration?media.source.duration:null;
+      if(nextTitle||nextContext||nextDuration){
+       trackCommit(value,current,{...current.document,
+        ...(nextTitle?{title:nextTitle}:{}),
+        ...(nextDuration?{media_duration:nextDuration}:{}),
+        ...(nextContext?{transcription_context:nextContext}:{})},{processing:false});
       }
       update(value.id,'ready');emit(value.document_key,'media');maybeTranscribe(value.document_key,value.binding);
      }
@@ -366,22 +371,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
    if(!Array.isArray(document.segments))throw fail('转录没有返回有效文字稿');
    const publisherFields=Object.fromEntries(['transcription_context','speaker_identity_evidence','transcription_glossary'].filter(key=>ownerDocument[key]).map(key=>[key,ownerDocument[key]]));
    raw={...raw,...publisherFields};
-   if(operation.review&&reviewer){
-    await writeFile(path.join(workDirectory,'original-asr.json'),JSON.stringify(raw),{mode:0o600});
-    raw={...raw,title:ownerDocument.title,source_url:ownerDocument.source_url||raw.source_url||'',...(ownerDocument.speaker_identity_evidence?{speaker_identity_evidence:ownerDocument.speaker_identity_evidence}:{}),...(ownerDocument.transcription_glossary?{transcription_glossary:ownerDocument.transcription_glossary}:{}),...(ownerDocument.podcast_source?{podcast_source:ownerDocument.podcast_source}:{})};
-    try{
-     if(reviewer.identifySpeakers)raw=await reviewer.identifySpeakers(raw,{directory:path.join(workDirectory,'speaker-identity'),...operation.review,signal,onProgress:setPhase});
-     const output=await reviewer.review(raw,{directory:path.join(workDirectory,'review'),...operation.review,signal,jobId:value.id,onProgress:setPhase});
-     raw=output.result;
-    }catch(error){
-     if(signal.aborted||closing)throw error;
-     // Recognition remains usable when a text model is offline. Review can be
-     // started separately on the imported document; ASR is never charged again.
-     raw={...raw,provenance:{...raw.provenance,review_status:'pending',review_provider:operation.review.provider},transcript_review:{version:1,state:'pending',provider:operation.review.provider,error:String(error.message||'校对未完成').slice(0,300)}};
-    }
-    signal.throwIfAborted();await writeFile(path.join(workDirectory,'reviewed.tmp'),JSON.stringify(raw),{mode:0o600});await rename(path.join(workDirectory,'reviewed.tmp'),path.join(workDirectory,'result.json'));
-   }
-   else if(Object.keys(publisherFields).length){await writeFile(path.join(workDirectory,'context-result.tmp'),JSON.stringify(raw),{mode:0o600});await rename(path.join(workDirectory,'context-result.tmp'),path.join(workDirectory,'result.json'));}
+   if(Object.keys(publisherFields).length){await writeFile(path.join(workDirectory,'context-result.tmp'),JSON.stringify(raw),{mode:0o600});await rename(path.join(workDirectory,'context-result.tmp'),path.join(workDirectory,'result.json'));}
    if(!signal.aborted&&!closing){
     if(publishResult(value)){
      if(combined(value.kind)&&!currentCombined(value,operation)||
@@ -405,6 +395,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
      if(error?.code==='ENOSPC')message='本机磁盘空间不足，请释放空间后重试。';
     }
     if(value.kind==='captions')message=error instanceof Error?error.message.slice(0,300):'作者字幕检查未完成';
+    if(attempt.lane==='inference'&&error?.transcriberMessage===true&&typeof error.message==='string')message=error.message.slice(0,300);
     if(conflict)message=localErrors.has(error)||mediaConflicts.has(error?.message)?error.message:'原声或任务绑定发生冲突，请核对来源后明确重试。';
     update(value.id,conflict?'interrupted':'failed',message,videoFailure?error:null);
    }
@@ -497,7 +488,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
    const record=await mediaStore.read(data.key,owner.binding,{verify:!!existing});if(!record)throw fail('请先保存原声',409);
    if(existing){if(existing.engine==='direct-v1'&&(JSON.parse(existing.operation).after_transcription_review||false)===(data.after_transcription_review||false)&&JSON.parse(existing.operation).fingerprint===record.sha256&&JSON.stringify(JSON.parse(existing.operation).profile)===JSON.stringify(transcriber?.profile)&&(data.kind!=='transcribe'||JSON.stringify(JSON.parse(existing.operation).recognition_document)===JSON.stringify(recognitionSnapshot(libraryStore.get(data.key).document,owner.binding)))&&(!data.saveResult||publishResult(existing))&&(data.kind!=='align'||sourceSignature(JSON.parse(existing.operation).document)===sourceSignature(libraryStore.get(data.key).document)))return describe(existing);if(['queued','running'].includes(existing.state))throw fail('旧原声仍有进行中的转写，请先核对原任务',409);}
    const extension=TYPES[record.type];if(!extension)throw fail('此原声格式暂不支持转写，请转换为 MP3/WAV/MP4 后导入',409);
-   operation=JSON.stringify({operation_id:data.operation_id,filename:'source.'+extension,size:record.size,fingerprint:record.sha256,last_modified:0,language:'',profile:transcriber?.profile,...(data.kind==='align'?{document:processingSnapshot(libraryStore.get(data.key).document)}:{recognition_document:recognitionSnapshot(libraryStore.get(data.key).document,owner.binding)}),...(data.kind==='transcribe'&&data.after_transcription_review?{after_transcription_review:data.after_transcription_review}:data.kind==='transcribe'&&!data.saveResult&&data.after_transcription_review===undefined&&reviewProvider?{review:{provider:reviewProvider,model:reviewModel}}:{})});
+   operation=JSON.stringify({operation_id:data.operation_id,filename:'source.'+extension,size:record.size,fingerprint:record.sha256,last_modified:0,language:'',profile:transcriber?.profile,...(data.kind==='align'?{document:processingSnapshot(libraryStore.get(data.key).document)}:{recognition_document:recognitionSnapshot(libraryStore.get(data.key).document,owner.binding)}),...(data.kind==='transcribe'&&data.after_transcription_review?{after_transcription_review:data.after_transcription_review}:{})});
    const status=await (data.kind==='align'?transcriber?.alignmentStatus():transcriber?.status());if(!status?.available||internal&&(status.local_only!==true||status.model_download!==false))throw fail(status?.message||'转写执行器尚未就绪',503);
   }
   if(closing||admissionOwner!==null)throw fail('服务正在停止或等待关闭确认',503);if(mediaStore.owner(data.key).binding!==owner.binding)throw fail('原项目来源已变化',409);

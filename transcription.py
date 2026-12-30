@@ -282,6 +282,38 @@ def _fill_blank_extents(original, retry, duration):
     return SimpleNamespace(text=''.join(s['text'] for s in segments), segments=segments)
 
 
+_BOILERPLATE_TERMS = frozenset({
+    'http', 'https', 'www', 'com', 'org', 'net', 'cn', 'io', 'tv', 'fm',
+    'am', 'pm', 'ep', 'no', 'vol', 'vs', 'ok', 'mp3', 'mp4', 'm4a', 'wav',
+    'srt', 'vtt', 'rss', 'url', 'id', 'the', 'and', 'for', 'with', 'from',
+    'this', 'that', 'what', 'when', 'how', 'why', 'who', 'about',
+})
+
+
+def _literal_terms(*texts, limit=24):
+    """Extract literal Latin/alphanumeric proper nouns from publisher metadata."""
+    found = []
+    seen = set()
+    for text in texts:
+        if not text:
+            continue
+        stripped = re.sub(r'https?://\S+|www\.\S+|\S+@\S+', ' ', text)
+        for match in re.finditer(
+                r'(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9._+-]{1,39}(?: [A-Z][A-Za-z0-9._+-]{1,24})?(?![A-Za-z0-9_])',
+                stripped):
+            term = match.group().rstrip('.-')
+            if len(term) < 2 or not re.search(r'[A-Z0-9]', term):
+                continue
+            folded = term.casefold()
+            if folded in _BOILERPLATE_TERMS or folded in seen:
+                continue
+            seen.add(folded)
+            found.append(term)
+            if len(found) >= limit:
+                return found
+    return found
+
+
 class QwenBackend:
     local_only = True
 
@@ -316,13 +348,19 @@ class QwenBackend:
                 names.append(name)
                 role = person.get('role')
                 labels.append(name + ('（' + role + '）' if role in ('主持人', '嘉宾') else ''))
-        terms = [term for term in dict.fromkeys(clean(word, 80) for word in hotwords) if term and term not in names]
-        name_line = '参与者：' + '、'.join(labels) if labels else ''
-        term_line = '名称与拼写：' + '、'.join(terms) if terms else ''
         description = re.split(r'(?im)^\s*(?:时间轴|时间线|章节|联系方式|chapters|timestamps|contact)\s*[:：]?',
                                source.get('description', ''), maxsplit=1)[0]
-        lines = [('标题', clean(title, 240)), ('节目', clean(source.get('show', ''), 200)),
-                 ('简介', clean(description, 800))]
+        clean_title = clean(title, 240)
+        clean_show = clean(source.get('show', ''), 200)
+        clean_description = clean(description, 800)
+        explicit_terms = [term for term in dict.fromkeys(clean(word, 80) for word in hotwords) if term and term not in names]
+        seen_terms = {item.casefold() for item in names + explicit_terms}
+        extracted = [term for term in _literal_terms(clean_title, clean_show, clean_description)
+                     if term.casefold() not in seen_terms]
+        terms = (explicit_terms + extracted)[:64]
+        name_line = '参与者：' + '、'.join(labels) if labels else ''
+        term_line = '名称与拼写：' + '、'.join(terms) if terms else ''
+        lines = [('标题', clean_title), ('节目', clean_show), ('简介', clean_description)]
         self.vocabulary_prompt = '\n'.join(line for line in (name_line, term_line) if line)
         fields = [label + '：' + value for label, value in lines if value]
         if self.vocabulary_prompt:
@@ -534,10 +572,13 @@ def _subtract_ranges(regions, covered):
     return gaps
 
 
-def _significant_gaps(gaps, cumulative_seconds=12):
+def _significant_gaps(gaps, cumulative_seconds=12, minimum_gap_seconds=1.5):
+    """Ignore sub-1.5 s breath/alignment micro-gaps when accumulating retry triggers."""
     from audio_pipeline import SAMPLE_RATE
-    return (any(b-a >= 8 * SAMPLE_RATE for a, b in gaps) or
-            sum(b-a for a, b in gaps) >= cumulative_seconds * SAMPLE_RATE)
+    minimum = round(minimum_gap_seconds * SAMPLE_RATE)
+    substantial = [b - a for a, b in gaps if b - a >= minimum]
+    return (any(span >= 8 * SAMPLE_RATE for span in substantial) or
+            sum(substantial) >= cumulative_seconds * SAMPLE_RATE)
 
 
 def _audible_gaps(gaps, samples):

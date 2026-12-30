@@ -112,3 +112,20 @@ test('transcriber spawns Python with allowlisted environment excluding owner tok
  const runner=createTranscriber({python,profile:{backend:'authored'},scriptPath:script});
  assert.equal((await runner.status()).available,true);
 });
+
+test('transcriber classifies known stderr errors without leaking paths and writes private worker log',async t=>{
+ const data=await directory(t),script=path.join(data,'fail-duration.py');
+ await writeFile(script,`import sys\nsys.stdin.readline()\nsys.stderr.write('Traceback: /private/secret/path\\nValueError: Audio duration does not match the transcript source\\n')\nsys.exit(1)\n`);
+ const runner=createTranscriber({python,profile:{backend:'authored'},scriptPath:script});
+ await assert.rejects(
+  runner.run({inputPath:path.join(data,'audio'),sha256:'a'.repeat(64),workDirectory:data}),
+  error=>{
+   assert.equal(error.transcriberMessage,true);
+   assert.match(error.message,/原声时长与文字稿不一致/);
+   assert.ok(!error.message.includes('/private/secret/path'));
+   return true;
+  }
+ );
+ const log=await readFile(path.join(data,'worker.stderr.log'),'utf8');
+ assert.match(log,/Audio duration does not match/);
+});

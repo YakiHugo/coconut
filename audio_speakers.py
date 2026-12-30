@@ -192,8 +192,8 @@ def fuse_speakers(cues, turns, *, split=True, check=lambda: None):
                 status = 'automatic_unreviewed'
         elif voice and covered >= .85 * duration:
             competing = sum(b-a for a, b in others)
-            if competing <= min(.8, .12 * duration):
-                fully_overlapping = all(b-a-speech_under(a,b,main) <= (.15 if words else .02) for a,b in others)
+            if competing <= min(1.0, .15 * duration):
+                fully_overlapping = all(b-a-speech_under(a,b,main) <= (.25 if words else .02) for a,b in others)
                 has_other_words = any(speech_under(w['start'],w['end'],main) < .60*(w['end']-w['start']) and
                     speech_under(w['start'],w['end'],others) >= .50*(w['end']-w['start']) for w in words)
                 if fully_overlapping and not has_other_words:
@@ -531,6 +531,7 @@ def _continuing_lanes(left, right, rate):
 
 def _acoustic_windows(audio, directory, segmentation, embedding, check, progress):
     import json
+    import os
     import wave
     import numpy as np
     import onnxruntime as ort
@@ -538,9 +539,10 @@ def _acoustic_windows(audio, directory, segmentation, embedding, check, progress
     from audio_pipeline import SAMPLE_RATE
     from transcript import save_document
 
+    threads = min(4, max(2, os.cpu_count() or 2))
     options = ort.SessionOptions()
     options.inter_op_num_threads = 1
-    options.intra_op_num_threads = 2
+    options.intra_op_num_threads = threads
     session = ort.InferenceSession(str(segmentation), sess_options=options, providers=['CPUExecutionProvider'])
     metadata = session.get_modelmeta().custom_metadata_map
     if (metadata.get('model_type') != 'pyannote-segmentation-3.0' or
@@ -549,8 +551,13 @@ def _acoustic_windows(audio, directory, segmentation, embedding, check, progress
     window = int(metadata['window_size'])
     hop, receptive_field = int(metadata['receptive_field_shift']), int(metadata['receptive_field_size'])
     step = window * 4 // 5
+    input_meta = session.get_inputs()[0]
+    input_name = input_meta.name
+    input_shape = getattr(input_meta, 'shape', None)
+    # Batch 10-second windows when the exported ONNX model declares a dynamic batch axis.
+    batch_size = 8 if (isinstance(input_shape, (list, tuple)) and input_shape and not isinstance(input_shape[0], int)) else 1
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding), num_threads=2))
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding), num_threads=threads))
     with wave.open(str(audio), 'rb') as stream:
         frames = stream.getnframes()
         if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate(), stream.getcomptype()) != (
@@ -569,34 +576,43 @@ def _acoustic_windows(audio, directory, segmentation, embedding, check, progress
                 yield json.loads(cache.read_text())['windows']
                 continue
             rows = []
-            for left in core_windows[block*per_block:(block+1)*per_block]:
+            block_windows = list(core_windows[block*per_block:(block+1)*per_block])
+            for offset in range(0, len(block_windows), batch_size):
                 check()
-                right = min(frames, left+step)
-                origin = min(max(left - (window-step)//2, 0), max(0, frames - window))
-                count = min(frames - origin, window)
-                stream.setpos(origin)
-                pcm = stream.readframes(count)
-                if len(pcm) != 2 * count:
-                    raise ValueError('Truncated audio chunk')
-                waveform = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.
-                model_input = np.pad(waveform, (0, window-len(waveform)))[None, None, :]
-                scores, = session.run(None, {session.get_inputs()[0].name:model_input})
-                full = list(_active_lanes(scores[0], origin, min(frames,origin+window), origin, hop, receptive_field))
-                owned = [(max(a,left),min(b,right),active) for a,b,active in full if a<right and left<b]
-                runs = list(_stable_activity(owned, left, right, SAMPLE_RATE))
-                compact = {}
-                for lane in {lane for _, _, active in runs for lane in active}:
-                    slices = [waveform[a-origin:b-origin] for a, b, active in runs if active == (lane,)]
-                    count = sum(len(value) for value in slices)
-                    vector = None
-                    if count >= .30 * SAMPLE_RATE:
-                        voice_stream = extractor.create_stream()
-                        voice_stream.accept_waveform(SAMPLE_RATE, np.concatenate(slices))
-                        voice_stream.input_finished()
-                        if extractor.is_ready(voice_stream):
-                            vector = unit_vector(list(extractor.compute(voice_stream)))
-                    compact[lane] = (count / SAMPLE_RATE, vector)
-                rows.append({'runs':runs,'samples':compact,'view':full})
+                batch_items = []
+                batch_inputs = []
+                for left in block_windows[offset:offset+batch_size]:
+                    right = min(frames, left+step)
+                    origin = min(max(left - (window-step)//2, 0), max(0, frames - window))
+                    count = min(frames - origin, window)
+                    stream.setpos(origin)
+                    pcm = stream.readframes(count)
+                    if len(pcm) != 2 * count:
+                        raise ValueError('Truncated audio chunk')
+                    waveform = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.
+                    padded = np.pad(waveform, (0, window-len(waveform)))
+                    batch_items.append((left, right, origin, waveform))
+                    batch_inputs.append(padded)
+                model_input = np.stack(batch_inputs, axis=0)[:, None, :]
+                scores_batch, = session.run(None, {input_name: model_input})
+                for (left, right, origin, waveform), window_scores in zip(batch_items, scores_batch):
+                    check()
+                    full = list(_active_lanes(window_scores, origin, min(frames, origin+window), origin, hop, receptive_field))
+                    owned = [(max(a, left), min(b, right), active) for a, b, active in full if a < right and left < b]
+                    runs = list(_stable_activity(owned, left, right, SAMPLE_RATE))
+                    compact = {}
+                    for lane in {lane for _, _, active in runs for lane in active}:
+                        slices = [waveform[a-origin:b-origin] for a, b, active in runs if active == (lane,)]
+                        count = sum(len(value) for value in slices)
+                        vector = None
+                        if count >= .30 * SAMPLE_RATE:
+                            voice_stream = extractor.create_stream()
+                            voice_stream.accept_waveform(SAMPLE_RATE, np.concatenate(slices))
+                            voice_stream.input_finished()
+                            if extractor.is_ready(voice_stream):
+                                vector = unit_vector(list(extractor.compute(voice_stream)))
+                        compact[lane] = (count / SAMPLE_RATE, vector)
+                    rows.append({'runs': runs, 'samples': compact, 'view': full})
             check()
             save_document({'windows':rows}, cache)
             yield rows

@@ -40,3 +40,22 @@ test('Claude review uses the existing Claude Code provider and its exclusive CLI
  assert.deepEqual(await adapter.status('claude',{signal}),{ready:true});
  assert.deepEqual(await adapter.structured('claude','Authored source',schema,'Review the transcript',{signal,model:'sonnet'}),response);
 });
+
+test('reviewReading runs independent batches with bounded concurrency and preserves batch order',async t=>{
+ const directory=await mkdtemp(path.join(tmpdir(),'coconut-review-parallel-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+ const d={key:'parallel',title:'并发测试',segments:Array.from({length:120},(_,i)=>({id:`c${i}`,start:i*2,end:i*2+1,text:'这是一段用于验证并发精校的句子。'.repeat(12),speaker:null}))};
+ let active=0,maxActive=0;
+ const providers={structured:async(_provider,input)=>{
+  active++;maxActive=Math.max(maxActive,active);
+  const parsed=JSON.parse(input),firstId=parsed.target_ids[0];
+  await new Promise(resolve=>setTimeout(resolve,firstId==='c0'?30:5));
+  active--;
+  return {edits:[],issues:[{cue_id:firstId,reason:'checked-'+firstId}],headings:[],joins:[]};
+ }};
+ const reviewer=createTranscriptReviewer({providers});
+ const {reading_review}=await reviewer.reviewReading(d,{directory,provider:'kimi',concurrency:3});
+ assert.ok(reading_review.batches>=3);
+ assert.ok(maxActive>=2&&maxActive<=3,'expected bounded concurrency between 2 and 3, got '+maxActive);
+ const expectedOrder=reading_review.issues.map(item=>Number(item.cue_id.slice(1)));
+ assert.deepEqual(expectedOrder,[...expectedOrder].sort((a,b)=>a-b));
+});

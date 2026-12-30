@@ -828,3 +828,23 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(backend.retry_silence_windows(waveform, speech, 'loop', self.root, lambda: None))
         self.assertEqual(sum(durations), 105)
         self.assertTrue(all(30 <= value <= 60 for value in durations))
+
+    def test_short_micro_gaps_do_not_accumulate_into_full_window_retry(self):
+        from transcription import _significant_gaps
+        rate = SAMPLE_RATE
+        # 120 gaps of 200 ms total 24 s, yet none represents missing speech.
+        micro = [(i * rate, i * rate + round(.2 * rate)) for i in range(120)]
+        self.assertFalse(_significant_gaps(micro))
+        # Real multi-second gaps still trigger both single-gap and cumulative rules.
+        self.assertTrue(_significant_gaps([(0, 8 * rate)]))
+        self.assertTrue(_significant_gaps([(i * 10 * rate, i * 10 * rate + 2 * rate) for i in range(6)]))
+
+    def test_literal_latin_terms_are_extracted_from_metadata_without_urls_or_duplicates(self):
+        context = {'show': 'TechTalk', 'description': '讨论 SGLang、GPT-4o 和 Personal Agent，详见 https://RadixArk.ai/demo。'}
+        with patch('importlib.metadata.version', return_value='authored'):
+            backend = QwenBackend(self.profile, self.root, title='对谈 RadixArk：AI 与 ChatGPT',
+                                  context=context, hotwords=['SGLang', '赵晨阳'])
+        prompt = backend.hints['system_prompt']
+        self.assertIn('名称与拼写：SGLang、赵晨阳、RadixArk、AI、ChatGPT、TechTalk、GPT-4o、Personal Agent', prompt)
+        self.assertNotIn('https://', backend.vocabulary_prompt)
+        self.assertNotIn('demo', backend.vocabulary_prompt)

@@ -13,7 +13,7 @@ export function createTranscriptReviewer({providers=createReviewProviders()}={})
   status:providers.status,
   prepareContext:(document,options)=>prepareContext(document,{...options,providers}),
   identifySpeakers:(document,options)=>identifySpeakers(document,{...options,providers}),
-  async reviewReading(document,{directory,provider='codex',model='',signal,onProgress=()=>{},jobId=''}){
+  async reviewReading(document,{directory,provider='codex',model='',signal,onProgress=()=>{},jobId='',concurrency=3}){
    const plan=R.readingPlan(document);
    const identity=hash({version:2,input:plan.input,provider,model,kind:'reading',headings:document.reading_has_chapters!==true});
    const work=path.join(directory,identity);await mkdir(work,{recursive:true,mode:0o700});
@@ -28,14 +28,16 @@ export function createTranscriptReviewer({providers=createReviewProviders()}={})
    }catch(error){if(signal?.aborted)throw error;}
    const context=R.context(contextDocument),edits=[],issues=[],headings=[],joins=[];
    const allowHeadings=document.reading_has_chapters!==true;
-   let fallback=0,lastError;
-   for(const [index,batch] of plan.batches.entries()){
-    signal?.throwIfAborted();onProgress({phase:'review',chunk:index+1,chunks:plan.batches.length});
-    const file=path.join(work,'batch-'+index+'.json');
+   const batchResults=new Array(plan.batches.length);
+   const workers=Math.max(1,Math.min(Number(concurrency)||3,plan.batches.length));
+   let nextIndex=0,completed=0,fallback=0,lastError;
+   const runBatch=async index=>{
+    const batch=plan.batches[index],file=path.join(work,'batch-'+index+'.json');
     let value,reason='';
     try{value=R.readingBatch(batch,JSON.parse(await readFile(file,'utf8')),context);}
     catch(error){if(error.code!=='ENOENT')reason='已有批次无法验证';}
     for(let attempt=0;value===undefined&&attempt<2;attempt++){
+     signal?.throwIfAborted();
      try{
       const output=await providers.structured(provider,JSON.stringify({context,...batch,allow_headings:allowHeadings,...(reason?{previous_error:reason}:{})}),R.readingSchema,R.readingInstruction,{signal,model});
       signal?.throwIfAborted();
@@ -48,8 +50,20 @@ export function createTranscriptReviewer({providers=createReviewProviders()}={})
       reason=String(error.message||'精校批次失败').slice(0,200);
      }
     }
-    if(value){joins.push(...value.joins);edits.push(...value.edits);issues.push(...value.issues);if(allowHeadings)headings.push(...value.headings);}
-    else{fallback++;issues.push({cue_id:batch.target_ids[0],reason:'本批使用基础整理：'+reason});}
+    batchResults[index]={value,reason,firstId:batch.target_ids[0]};
+    completed++;
+    if(!signal?.aborted)onProgress({phase:'review',chunk:completed,chunks:plan.batches.length});
+   };
+   await Promise.all(Array.from({length:workers},async()=>{
+    while(nextIndex<plan.batches.length){
+     signal?.throwIfAborted();
+     const index=nextIndex++;
+     await runBatch(index);
+    }
+   }));
+   for(const item of batchResults){
+    if(item?.value){joins.push(...item.value.joins);edits.push(...item.value.edits);issues.push(...item.value.issues);if(allowHeadings)headings.push(...item.value.headings);}
+    else{fallback++;issues.push({cue_id:item.firstId,reason:'本批使用基础整理：'+item.reason});}
    }
    if(fallback===plan.batches.length)throw lastError??Error('AI 精校未返回可用批次');
    const reading_review={version:1,job_id:jobId,provider,model,source_signature:plan.source_signature,batches:plan.batches.length,fallback_batches:fallback,edits,issues,speakers,headings,joins};
