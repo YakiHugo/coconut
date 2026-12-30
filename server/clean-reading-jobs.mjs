@@ -72,7 +72,9 @@ export async function createCleanReadingJobs({directory,libraryStore,sourceMedia
   const document=readingSource(current.document),sourceSignature=D.signature(document);
   if(!document.segments.length||data.source_signature!==sourceSignature)throw fail('文字稿已变化，请重新发起整理',409);
   const owner=binding(current);
-  const audio=!automatic&&sourceMediaStore?await sourceMediaStore.read(data.key):null,plannerIdentity=await planner.identity();
+  // Reuse already-saved local media on automatic runs too so boundary detection
+  // can read cached VAD pauses without extra decoding or network access.
+  const audio=sourceMediaStore?await sourceMediaStore.read(data.key):null,plannerIdentity=await planner.identity();
   if(closing)throw fail('整理服务正在停止',503);
   const latest=record(data.key);
   if(binding(latest)!==owner||D.signature(readingSource(latest.document))!==sourceSignature)throw fail('文字稿已变化，请重新发起整理',409);

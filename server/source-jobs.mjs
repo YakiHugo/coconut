@@ -318,10 +318,14 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
      if(!signal.aborted&&!closing){
       const current=libraryStore.get(value.document_key);
       const video=videoSource(current.document);
-      if(autoDownload(value)&&video&&current.document.title===videoTitle(video)&&typeof media.source?.title==='string'&&media.source.title.trim()){
-       trackCommit(value,current,{...current.document,title:media.source.title,
-        ...(media.source.duration?{media_duration:media.source.duration}:{}),
-        ...(context?.source_url===current.document.source_url?{transcription_context:context}:{})},{processing:false});
+      const nextTitle=autoDownload(value)&&video&&current.document.title===videoTitle(video)&&typeof media.source?.title==='string'&&media.source.title.trim()?media.source.title:null;
+      const nextContext=context?.source_url===current.document.source_url&&!current.document.transcription_context?context:null;
+      const nextDuration=media.source?.duration&&!current.document.media_duration?media.source.duration:null;
+      if(nextTitle||nextContext||nextDuration){
+       trackCommit(value,current,{...current.document,
+        ...(nextTitle?{title:nextTitle}:{}),
+        ...(nextDuration?{media_duration:nextDuration}:{}),
+        ...(nextContext?{transcription_context:nextContext}:{})},{processing:false});
       }
       update(value.id,'ready');emit(value.document_key,'media');maybeTranscribe(value.document_key,value.binding);
      }
@@ -405,6 +409,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
      if(error?.code==='ENOSPC')message='本机磁盘空间不足，请释放空间后重试。';
     }
     if(value.kind==='captions')message=error instanceof Error?error.message.slice(0,300):'作者字幕检查未完成';
+    if(attempt.lane==='inference'&&error?.transcriberMessage===true&&typeof error.message==='string')message=error.message.slice(0,300);
     if(conflict)message=localErrors.has(error)||mediaConflicts.has(error?.message)?error.message:'原声或任务绑定发生冲突，请核对来源后明确重试。';
     update(value.id,conflict?'interrupted':'failed',message,videoFailure?error:null);
    }

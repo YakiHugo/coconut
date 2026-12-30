@@ -51,3 +51,20 @@ test('a partial roster drops the old automatic count and preserves sourced vocab
  assert.equal(result.speaker_identity_evidence.expected_speakers,undefined);
  assert.deepEqual(result.transcription_glossary,[existing,{term:'Manus',source,quote:'讲 Manus'}]);
 }));
+
+test('prepareContext reuses context_digest across separate directories without a duplicate model call',()=>fixture(async directory=>{
+ const {prepareContext}=await import('../server/speaker-identity.mjs');
+ const source='https://publisher.example/ep';
+ const docInput={title:'对话张元',transcription_context:{source_url:source,description:'嘉宾张元讲 SGLang。'}};
+ let calls=0;
+ const providers={structured:async()=>{calls++;return {roster_complete:false,participants:[{name:'张元',role:'嘉宾',quote:'嘉宾张元'}],terms:[{term:'SGLang',quote:'讲 SGLang'}]};}};
+ const first=await prepareContext(docInput,{directory:path.join(directory,'source-context'),provider:'codex',providers});
+ assert.equal(calls,1);
+ assert.match(first.speaker_identity_evidence.context_digest,/^[a-f0-9]{64}$/);
+ const second=await prepareContext(first,{directory:path.join(directory,'review-work'),provider:'codex',providers});
+ assert.equal(calls,1);
+ assert.deepEqual(second,first);
+ const changed=await prepareContext({...first,title:'第二期'},{directory:path.join(directory,'review-work'),provider:'codex',providers});
+ assert.equal(calls,2);
+ assert.notEqual(changed.speaker_identity_evidence.context_digest,first.speaker_identity_evidence.context_digest);
+}));

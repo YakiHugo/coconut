@@ -102,7 +102,8 @@ export async function createTranscriptReviewJobs({directory,libraryStore,reviewe
   const current=record(data.key),provider=data.provider||defaultProvider,model=data.model||'';
   if(!R.REVIEW_PROVIDERS.includes(provider)||typeof model!=='string'||model&&!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(model))throw fail('校对提供商或模型无效');
   if(data.source_signature!==R.signature(current.document))throw fail('文字稿或节目资料已变化，请重新发起校对',409);
-  const c=R.context(current.document),document={key:data.key,title:c.title,source_url:c.source_url,podcast_source:{description:c.description},speaker_identity_evidence:{source_url:current.document.speaker_identity_evidence?.source_url||'',speakers:c.participants},transcription_glossary:c.terms,segments:R.snapshot(current.document).segments};
+  const evidence=current.document.speaker_identity_evidence;
+  const c=R.context(current.document),document={key:data.key,title:c.title,source_url:c.source_url,podcast_source:{description:c.description},speaker_identity_evidence:{source_url:evidence?.source_url||'',speakers:c.participants,...(evidence?.metadata_status?{metadata_status:evidence.metadata_status}:{}),...(evidence?.context_digest?{context_digest:evidence.context_digest}:{})},transcription_glossary:c.terms,segments:R.snapshot(current.document).segments};
   if(data.kind==='reading'){
    const context=Core.transcriptionContext(current.document.transcription_context);
    if(context)document.transcription_context=context;
