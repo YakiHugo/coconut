@@ -90,6 +90,7 @@ export async function createSourceJobs({directory,libraryStore,mediaStore,podcas
    db.prepare('SELECT state,error FROM review_handoffs WHERE job_id=?').get(value.id);
   return {automatic:request.automatic===true||request.saveResult===true,documentRevision:value.document_revision,
    ...(reviewHandoff?{reviewHandoff}:{}),
+   ...(value.kind==='captions'&&handoffs.has(value.binding)?{handoffPending:true}:{}),
    ...(value.kind==='captions'?{languages:JSON.parse(value.phase||'{}').languages||[],tracks:JSON.parse(value.phase||'{}').tracks||[],language:operation?.language||''}:{}),
    id:value.id,documentKey:value.document_key,binding:value.binding,source:value.source,kind:value.kind,state:value.state,phase:value.phase,currentProfile:!['transcribe','align','download_transcribe'].includes(value.kind)||value.engine==='direct-v1'&&JSON.stringify(operation.profile)===JSON.stringify(transcriber?.profile)&&Boolean(matchingContext),...(operation?.after_transcription_review?{readingReviewProvider:operation.after_transcription_review}:{}),resultAvailable:['transcribe','align','download_transcribe'].includes(value.kind)&&value.engine==='direct-v1'&&value.state==='ready'&&!value.document_revision&&Boolean(matchingContext),mediaReady:Boolean(operation?.fingerprint),assetSha256:operation?.fingerprint||null,ingestionId:value.ingestion_id||null,error:value.error,error_details:storedErrorDetails(value.error_details),created:value.created,updated:value.updated};
  }

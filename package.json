@@ -1,7 +1,11 @@
 {
   "name": "coconut-reader",
   "private": true,
+  "bin": {
+    "coconut": "./cli/coconut.mjs"
+  },
   "scripts": {
+    "coconut": "node cli/coconut.mjs",
     "start": "node --env-file-if-exists=.env server/main.mjs",
     "test:service": "node --test --test-concurrency=1 tests/service-*.test.mjs",
     "test:service-browser": "node tests/service-owner-browser.mjs && node tests/service-source-browser.mjs && node tests/service-direct-episode-browser.mjs",
