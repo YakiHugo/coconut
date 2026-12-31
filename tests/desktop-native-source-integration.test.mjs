@@ -1,6 +1,7 @@
 /** Authored responses only: real Python process → official extractor/HttpFD →
  * production Node APIs → SQLite + asset restart. Never a live platform proof.
- * The sole seam is RequestDirector.send, and socket calls are forbidden.
+ * Pin the WEB fixture independently of the host's optional Deno installation.
+ * RequestDirector.send supplies all responses and socket calls are forbidden.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +22,9 @@ test('real isolated pinned helper acquires authored video captions/media and reo
  try{
   const executable=path.join(directory,'authored-python');
   await writeFile(executable,`#!${python} -I
-import sys, socket, io, json
+import sys, socket, io, json, os
+# Other player clients need different metadata. This fixture serves WEB only.
+os.environ.pop('COCONUT_DENO', None)
 sys.path.insert(0,${JSON.stringify(root)})
 sys.path.insert(0,${JSON.stringify(path.join(root,'tests'))})
 from test_owner_video_source import fixture, STATE, PLAYER

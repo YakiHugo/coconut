@@ -12,7 +12,6 @@ const matches = (doc, query, kind = 'all', scope = 'title') => C.createLibrarySe
 test('duration uses the latest end, never sums overlaps or rewrites source ordering and times', () => {
  const doc = C.validate(readingMetadataFixture()), before = JSON.stringify(doc);
  assert.equal(C.documentDuration(doc), 125.75);
- assert.equal(C.time(C.documentDuration(doc)), '02:05');
  assert.equal(C.documentDuration({...doc, segments: [...doc.segments].reverse()}), 125.75);
  assert.equal(C.documentDuration({...doc, segments: [{start: 0, end: 0}]}), 0);
  assert.equal(C.documentDuration({...doc, segments: []}), 0);

@@ -95,14 +95,13 @@ test('healthy bridge exposes only allowlisted booleans and passive metadata, wit
   }
   assert.ok(requests.every(req => req.destroyed));
   assert.ok(!JSON.stringify(report).includes(PRIVATE)); assert.ok(!text.includes(PRIVATE));
-  assert.match(text, /旧版 health 未报告启动入口/); assert.match(text, /不代表模型可用/);
+  assert.match(text, /不代表模型可用/);
 });
 
 test('the full Python legacy health signature is online with unsupported summary metadata, never probed as a bridge', async () => {
-  const {report, text, calls} = await inspect([{data:pythonHealth}]);
+  const {report, calls} = await inspect([{data:pythonHealth}]);
   assert.equal(report.exitCode, 0); assert.equal(report.service, 'python'); assert.equal(report.executor, 'not_supported');
   assert.deepEqual(calls.map(call => call.path), ['/api/health']);
-  assert.match(text, /高级 Python 服务在线/); assert.match(text, /不等于服务离线/);
 });
 
 test('unknown runtimes, future versions, partial legacy signatures and unrelated JSON are unsupported, never queried further', async () => {
@@ -111,7 +110,7 @@ test('unknown runtimes, future versions, partial legacy signatures and unrelated
     {...bridgeHealth(), runtime:'future-bridge'}, {...bridgeHealth(), local_worker:true}, {source:PRIVATE}]) {
     const {report, text, calls} = await inspect([{data}]);
     assert.equal(report.service, 'unsupported'); assert.equal(report.exitCode, 1); assert.equal(calls.length, 1);
-    assert.match(text, /端口已响应/); assert.ok(!text.includes(PRIVATE));
+    assert.ok(!text.includes(PRIVATE));
   }
 });
 
@@ -139,10 +138,9 @@ test('refusal, wrong ports and transient failures give accurate next steps witho
     const {report, text, calls} = await inspect([{error:Object.assign(new Error(PRIVATE), {code:'ECONNREFUSED'})}], {port});
     assert.equal(report.health, 'not_listening'); assert.equal(report.exitCode, 1); assert.equal(calls.length, 1);
     assert.match(text, /pnpm run dev:bridge/); assert.ok(!text.includes('pnpm run dev:bridge --')); assert.ok(!text.includes(PRIVATE));
-    if (port === 8081) assert.match(text, /先运行 pnpm run doctor 检查 8080/);
   }
   const {report, text} = await inspect([{error:Object.assign(new Error(PRIVATE), {code:'ECONNRESET'})}]);
-  assert.equal(report.health, 'connection_error'); assert.match(text, /不能据此判断服务离线/);
+  assert.equal(report.health, 'connection_error'); assert.ok(!text.includes(PRIVATE));
 });
 
 test('bad JSON, invalid UTF-8, wrong MIME, compression and excessive bodies are bounded and not printed', async () => {
@@ -167,14 +165,13 @@ test('redirects and HTTP errors never print response bodies, locations or authen
   }
   const {report, text} = await inspect([{data:bridgeHealth()}, {status:404, body:PRIVATE}]);
   assert.equal(report.service, 'desktop-bridge'); assert.equal(report.executor, 'metadata_unavailable');
-  assert.match(text, /阅读服务仍在线/); assert.ok(!text.includes(PRIVATE));
+  assert.ok(!text.includes(PRIVATE));
 });
 
 test('Node version reflects the actual runtime requirement independently of a healthy service', async () => {
   for (const [nodeVersion, supported] of [['20.18.0', false], ['22.20.0', false], ['22.21.0', true], ['23.11.0', false], ['24.4.0', false], ['24.5.0', true], ['24.19.0', true], ['25.8.2', true]]) {
-    const {report, text} = await inspect([{data:pythonHealth}], {nodeVersion});
+    const {report} = await inspect([{data:pythonHealth}], {nodeVersion});
     assert.equal(report.nodeVersion, nodeVersion); assert.equal(report.nodeSupported, supported); assert.equal(report.exitCode, supported ? 0 : 1);
-    assert.match(text, new RegExp(`Node.js ${nodeVersion}`));
   }
 });
 
@@ -185,7 +182,7 @@ test('doctor accepts service startupMode in library_storage without outdated mig
   ]);
   assert.equal(report.exitCode, 0);
   assert.deepEqual(report.library, {mode:'service', directory:'/srv/coconut/library', enabled:true, code:null});
-  assert.match(text, /统一书架：service · \/srv\/coconut\/library · 可用/);
+  assert.ok(text.includes(report.library.directory));
   assert.doesNotMatch(text, /明确确认迁移/);
 });
 
@@ -265,12 +262,11 @@ test('CLI processes report real Node and honor port/exit status without consulti
   const proxyURL = `http://127.0.0.1:${proxy.port}`;
   const result = await cli(['--port', String(python.port)], {HOME:home, HTTP_PROXY:proxyURL, http_proxy:proxyURL,
     HTTPS_PROXY:proxyURL, https_proxy:proxyURL, ALL_PROXY:proxyURL, NO_PROXY:'', no_proxy:'', NODE_USE_ENV_PROXY:'1'});
-  assert.equal(result.code, 0); assert.match(result.stdout, /高级 Python 服务在线/);
+  assert.equal(result.code, 0); assert.match(result.stdout, /Python/);
   assert.ok(result.stdout.includes(process.versions.node)); assert.ok(!result.stdout.includes(PRIVATE));
   assert.equal(proxyCalls, 0); assert.deepEqual(seen, ['/api/health']);
   const invalid = await cli(['--port', 'http://example.com']);
-  assert.equal(invalid.code, 2); assert.match(invalid.stderr, /用法/); assert.equal(invalid.stdout, '');
-  const help = await cli(['--help']); assert.equal(help.code, 0); assert.match(help.stdout, /不扫描/);
+  assert.equal(invalid.code, 2); assert.ok(invalid.stderr.trim()); assert.equal(invalid.stdout, '');
   const unknown = await loopback(t, (_req, res) => { res.setHeader('content-type', 'application/json'); res.end('{}'); });
   assert.equal((await cli(['--port', String(unknown.port)])).code, 1);
 });

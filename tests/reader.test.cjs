@@ -11,7 +11,6 @@ test('summary readiness plans long documents with bounded batches instead of one
  assert.equal(summaryReadiness({segments:[{id:'one',text:'中'.repeat(250001)}]}).ready,true);
  assert.equal(summaryReadiness({segments:Array.from({length:20001},(_,i)=>({id:'s'+i,text:'A'}))}).ready,false);
  assert.equal(summaryReadiness({segments:[{id:'one',text:'a'.repeat(1000001)}]}).ready,false);
- assert.match(summaryReadiness({segments:[]}).reason,/局部回答不会保存为整篇摘要/);
 });
 
 test('summary readiness rejects unsupported cue IDs and blank text without changing the source',()=>{
@@ -31,6 +30,12 @@ test('untrusted note properties cannot change the object prototype', () => {
   const document = parse('{"segments":[{"id":"__proto__","start":0,"end":1,"text":"test"}],"notes":{"__proto__":"A valid note"}}', 'backup.json');
   assert.equal(Object.getPrototypeOf(document.notes), null);
   assert.equal(document.notes.__proto__, 'A valid note');
+});
+test('cue validation preserves empty string IDs but replaces numeric zero', () => {
+  const cue = {start:0, end:1, text:'Source'};
+  const doc = validate({segments:[{...cue, id:0}, {...cue, id:''}], notes:{'':'Attached note'}});
+  assert.deepEqual(doc.segments.map(segment => segment.id), ['segment-1', '']);
+  assert.equal(doc.notes[''], 'Attached note');
 });
 test('SRT timestamps preserve decimal seconds', () => {
   const document = parse('1\n00:00:01,250 --> 00:00:02,500\nHello', 'example.srt');

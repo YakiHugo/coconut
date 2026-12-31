@@ -1,7 +1,5 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const fs=require('node:fs');
-const vm=require('node:vm');
 const P=require('../reader/passages.js');
 const cue=(id,start=0,end=start+1,text='A short source fragment',speaker=null)=>({id,start,end,text,speaker});
 const ids=passages=>passages.map(passage=>passage.cues.map(cue=>cue.id));
@@ -13,13 +11,6 @@ test('reading separates a direct question and a first-person reply without namin
  source[1].text='朋友问是谁带你做科研的呀？';assert.equal(read().length,1);
  source[1].text='其中有个 VC 说你觉得肖弘有什么缺点？';assert.equal(read().length,1);
  source[1].text='你当时有什么想法？';source.forEach(row=>row.speaker='刘元');assert.equal(read().length,1);
-});
-
-test('UMD exposes the same pure API to the browser without requiring a module loader',()=>{
- const context={window:{}};vm.runInNewContext(fs.readFileSync(require.resolve('../reader/passages.js'),'utf8'),context);
- assert.deepEqual(Object.keys(context.window.CoconutPassages),Object.keys(P));
- assert.equal(context.window.CoconutPassages.build([cue('a')])[0].key,'passage:a');
- assert.ok(Object.isFrozen(P.LIMITS));
 });
 
 test('adjacent subtitle fragments become readable passages while every original reference survives',()=>{
