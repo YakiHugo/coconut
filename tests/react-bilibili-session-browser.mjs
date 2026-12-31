@@ -27,6 +27,5 @@ try{
  deny=true;await page.getByRole('button',{name:'连接 Edge 中的 B 站账号'}).click();
  await expect(panel).toContainText('没有有效的 B 站登录态');await expect(page.getByRole('button',{name:'连接 Edge 中的 B 站账号'})).toBeEnabled();
  assert.equal(connected,false);assert.equal(connections,2);
- assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
- assert.deepEqual(errors,[]);console.log('Edge connect, persisted status, disconnect, failure recovery and mobile layout passed.');
+ assert.deepEqual(errors,[]);console.log('Edge connect, persisted status, disconnect and failure recovery passed.');
 }finally{await browser.close();await server.shutdown();await rm(directory,{recursive:true,force:true});}

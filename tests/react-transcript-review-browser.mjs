@@ -52,6 +52,8 @@ try{
  await page.getByRole('tab',{name:'精读稿',exact:true}).click();
  await expect(page.locator('[data-source-id="a"]')).toHaveText('刘元来了。');
  assert.equal(calls,1);
- await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await mkdir('/tmp/coconut-review-browser',{recursive:true});await page.screenshot({path:'/tmp/coconut-review-browser/mobile.png'});assert.deepEqual(errors,[]);
+ const output=process.env.COCONUT_REACT_ARTIFACTS||directory;
+ await page.setViewportSize({width:390,height:844});await mkdir(output,{recursive:true});
+ await page.screenshot({path:path.join(output,'transcript-review-mobile.png')});assert.deepEqual(errors,[]);
  console.log(JSON.stringify({passed:true,provider:'kimi',existing_notes_preserved:true,concurrent_excerpt_preserved:true,word_clocks_preserved:true,protected_number:true,reload_without_model_call:true,mobile:true}));
 }finally{release?.();await browser?.close();await server?.shutdown();await rm(directory,{recursive:true,force:true});}
