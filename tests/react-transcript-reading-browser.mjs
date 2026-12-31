@@ -379,10 +379,11 @@ try {
  await touchPage.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
  assert.ok((await touchControl.boundingBox()).height>=44,'touch timestamps retain a usable target');
  await touchPage.screenshot({path:path.join(output,'mixed-touch.png')});
- await touchPage.evaluate(()=>{
+ const selectReply=()=>touchPage.evaluate(()=>{
   const node=document.querySelector('[data-source-id="mixed-18"]'),range=document.createRange();range.selectNodeContents(node);
   getSelection().removeAllRanges();getSelection().addRange(range);document.dispatchEvent(new Event('selectionchange'));
  });
+ await selectReply();
  const touchBar=touchPage.getByRole('complementary',{name:'选中文字操作'});await expect(touchBar).toBeVisible();
  const touchBox=await touchBar.boundingBox();assert.ok(touchBox.x>=0&&touchBox.x+touchBox.width<=390&&touchBox.y+touchBox.height<=844);
  assert.ok((await touchBar.getByRole('button',{name:'保存精确摘录',exact:true}).boundingBox()).height>=44);
@@ -393,7 +394,22 @@ try {
  await expect(bilingualDialog.getByRole('combobox',{name:'已保存的译文片段',exact:true})).toBeVisible();
  await bilingualDialog.getByRole('button',{name:'关闭保存双语摘录',exact:true}).tap();await expect(touchBar).toBeVisible();
  await touchBar.getByRole('button',{name:'保存精确摘录',exact:true}).tap();
- await expect.poll(async()=>(await request('/api/v1/library/document?protocolVersion=1&key='+mixed.key)).record.document.exact_excerpts?.[0]?.text).toBe('对。');
+ const readMixed=async()=>(await request('/api/v1/library/document?protocolVersion=1&key='+mixed.key)).record.document;
+ await expect.poll(async()=>(await readMixed()).exact_excerpts?.[0]?.text).toBe('对。');
+ const savedReply=(await readMixed()).exact_excerpts[0];
+ await expect(touchBar).toBeHidden();
+ await selectReply();
+ await touchBar.getByRole('button',{name:'写摘录笔记'}).tap();
+ const note=touchPage.getByRole('dialog',{name:'摘录笔记',exact:true});
+ await note.getByRole('textbox').fill('这里是在确认上一句的说法。');
+ await note.getByRole('button',{name:'关闭摘录笔记'}).tap();
+ await note.getByRole('button',{name:'继续编辑'}).tap();
+ await expect(note.getByRole('textbox')).toHaveValue('这里是在确认上一句的说法。');
+ await note.getByRole('button',{name:'保存笔记'}).tap();
+ await expect(note).toBeHidden();
+ const annotated=await readMixed();
+ assert.deepEqual(annotated.exact_excerpts,[savedReply],'adding a note preserves the one existing quotation and its identity');
+ assert.equal(annotated.exact_excerpt_notes[savedReply.id],'这里是在确认上一句的说法。');
  await touchContext.close();
  // Short word-aligned listening fragments remain inside their original source node.
  await page.setViewportSize({width:1360,height:900});
