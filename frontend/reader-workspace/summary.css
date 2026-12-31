@@ -118,4 +118,11 @@
     .rw-summary-heading, .rw-summary-heading > div { gap: 2px 8px; font-size: 12px; }
     .rw-summary-provenance { gap: 2px 10px; }
     .rw-summary-citation { column-gap: 8px; }
+    .rw-summary button:not(.rw-inline-citation) { min-height: 44px; }
+    .reader-workspace .rw-summary .rw-inline-citation {
+        min-width: 30px;
+        min-height: 30px;
+        vertical-align: middle;
+        font-size: 13px;
+    }
 }

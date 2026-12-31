@@ -16,7 +16,7 @@ import {SelectionToolbar} from './selection-toolbar';
 import {LISTENING_LEAD_SECONDS,selectionPlaybackStart,sourcePlayback,speechParts,speechSelection} from './speech';
 import {supportsTextHighlight,textOffsetAtPoint,textRange} from './text-range';
 import {usePlaybackFollow,useReadingScroller} from './playback-follow';
-import {useReadingPosition,type ReadingPosition} from './reading-position';
+import {readingScrollContainer,useReadingPosition,type ReadingPosition} from './reading-position';
 import {prepareCleanup} from './cleanup';
 import {useTranscriptSearch} from './transcript-search';
 import {readingReview} from '@coconut/shared/transcript-review';
@@ -416,7 +416,16 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         }
         readingReturn.current=null;temporaryNavigation.current=false;
     };
-    const navigateSummary=(cueId:string)=>{if(latest.current.doc!==doc||latest.current.revision!==revision)return;const index=doc.segments.findIndex(cue=>cue.id===cueId);if(index<0)return;setMode('passages');setSummaryCitation(cueId);setSearchOpen(false);setFollow(false);setSelection(null);setQuery('');setPosition(cueId);setLocationTick(value=>value+1);onReadingPosition(cueId);manualTakeover.current=false;temporaryNavigation.current=true;};
+    const citationOrigin=useRef<{revision:number;index:number}|null>(null);
+    const citationButtons=()=>scopeRef.current?.querySelectorAll<HTMLButtonElement>('.rw-summary :is(.rw-inline-citation,.rw-summary-citation button)');
+    const navigateSummary=(cueId:string, origin?:HTMLButtonElement)=>{
+        if(latest.current.doc!==doc||latest.current.revision!==revision||!playbackCues.has(cueId))return;
+        // One cue can be cited in several paragraphs and in the references list.
+        citationOrigin.current=origin?{revision,index:Array.from(citationButtons()??[]).indexOf(origin)}:null;
+        setMode('passages');setSummaryCitation(cueId);setSearchOpen(false);setFollow(false);setSelection(null);
+        setQuery('');setPosition(cueId);setLocationTick(value=>value+1);onReadingPosition(cueId);
+        manualTakeover.current=false;temporaryNavigation.current=true;
+    };
     useEffect(()=>{
         if(!summaryCitation||mode==='summary')return;
         const source=host.current?.querySelector<HTMLElement>('[data-source-id="'+CSS.escape(summaryCitation)+'"]');
@@ -438,7 +447,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         if(!doc.segments.length)return false;
         scrollPosition.current?.flush();
         manualTakeover.current=false;
-        temporaryNavigation.current=false;setSummaryCitation('');
+        temporaryNavigation.current=false;setSummaryCitation('');citationOrigin.current=null;
         if(!searchOpen)searchReturn.current=document.activeElement as HTMLElement|null;
         pendingSearchFocus.current=true;
         if(mode==='summary')changeMode('passages');
@@ -450,10 +459,17 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         if(!searchOpen||mode==='summary'||!pendingSearchFocus.current)return;
         pendingSearchFocus.current=false;searchRef.current?.focus();searchRef.current?.select();
     },[searchOpen,mode]);
-    useEffect(()=>{
-        if(mode!=='summary')return;
-        const frame=window.requestAnimationFrame(()=>scopeRef.current?.querySelector<HTMLElement>('.rw-summary-heading')?.scrollIntoView?.({block:'start'}));
-        return()=>window.cancelAnimationFrame(frame);
+    useLayoutEffect(()=>{
+        if(mode!=='summary'||!scopeRef.current)return;
+        const origin=citationOrigin.current;
+        citationOrigin.current=null;
+        const button=origin?.revision===revision?citationButtons()?.[origin.index]:null;
+        if(button){
+            button.focus({preventScroll:true});
+            button.scrollIntoView?.({block:'center',behavior:'instant'});
+        }else{
+            readingScrollContainer(scopeRef.current).scrollTo?.({top:0,behavior:'instant'});
+        }
     },[mode]);
     const closeSearch=()=>{
         pendingSearchReturn.current=true;setMatchCue(undefined);setSearchOpen(false);setQuery('');
@@ -685,7 +701,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
     <div className="rw-transcript-actions">{sourceStatus}{subtitleImport}</div>
  </section> : <>
  <div className="rw-content-switch">
-    <ReadingModeTabs mode={mode} id={modeTabsId} onChange={changeMode}/>
+    <ReadingModeTabs mode={mode} id={modeTabsId} onChange={changeMode} fromSummary={!!summaryCitation}/>
     {aiTrigger}
     <button type="button" className="rw-search-trigger" data-native-command="find-transcript" ref={searchTrigger} aria-label="搜索文字稿" aria-expanded={searchOpen&&mode!=='summary'} aria-controls={`${modeTabsId}-search`} onClick={openSearch}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>查找</span></button>
  </div>
@@ -709,7 +725,6 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
  </div>
  <div className="rw-reading-layout"><div className="rw-reading-pane" hidden={mode==='summary'}>
  {mode==='passages'&&cleanup.state==='unavailable'&&<p className="rw-cleanup-notice notranslate" translate="no" default-translate="no" role="status">{cleanup.message}</p>}
- {summaryCitation&&<div className="rw-citation-return"><span>正在阅读摘要引用的原文</span><button type="button" onClick={()=>changeMode('summary')}>返回摘要 ↑</button></div>}
  <div className="rw-cues" ref={host} onPointerDown={event=>{
                 const target=event.target as HTMLElement;
                 if(event.button===0&&target.closest('.rw-original')&&!target.closest(translationTarget)){

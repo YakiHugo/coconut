@@ -1,0 +1,168 @@
+/* The reading bar also serves phones turned sideways, beyond the narrow page breakpoint. */
+.reader-workspace .rw-player-step {
+    display: none;
+}
+
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+    .reader-workspace .rw-player {
+        --player-bottom: max(8px, env(safe-area-inset-bottom));
+        left: max(20px, env(safe-area-inset-left));
+        right: max(20px, env(safe-area-inset-right));
+        bottom: var(--player-bottom);
+        padding: 6px 10px;
+    }
+
+    /* Keep fragments of the next line out of the home-indicator area. */
+    .rw-has-player .rw-player::after {
+        content: "";
+        position: absolute;
+        inset: 100% -20px auto;
+        height: var(--player-bottom);
+        margin-top: 1px;
+        background: var(--surface);
+    }
+
+    .reader-workspace .rw-player .rw-player-main {
+        gap: 6px;
+    }
+
+    .reader-workspace .rw-player .rw-player-progress {
+        height: 44px;
+        min-width: 0;
+        touch-action: none;
+        background-image: linear-gradient(var(--accent), var(--accent));
+    }
+
+    .rw-player-progress::-webkit-slider-thumb {
+        width: 14px;
+        height: 14px;
+        margin-top: -5px;
+        background: var(--accent);
+        opacity: 1;
+    }
+
+    .rw-player-progress::-moz-range-thumb {
+        width: 14px;
+        height: 14px;
+        background: var(--accent);
+        opacity: 1;
+    }
+
+    .rw-player .rw-player-track {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding-inline: 4px;
+    }
+
+    .rw-player .rw-player-time {
+        display: contents;
+        font-size: 12px;
+        letter-spacing: 0;
+    }
+
+    .rw-player-time span:first-child {
+        order: -1;
+    }
+
+    .reader-workspace .rw-player :is(.rw-player-play, .rw-player-step, .rw-player-follow, .rw-show-picture, .rw-picture button) {
+        display: grid;
+        place-items: center;
+        min-height: 44px;
+        min-width: 44px;
+        flex: none;
+    }
+
+    .rw-player .rw-player-play {
+        padding: 0;
+    }
+
+    .rw-player .rw-player-play svg {
+        width: 24px;
+        height: 24px;
+    }
+
+    .reader-workspace .rw-player-step {
+        padding: 0;
+        border: 0;
+        color: var(--text);
+        background: transparent;
+    }
+
+    .reader-workspace .rw-player-step:active {
+        color: var(--accent);
+        background: var(--reading-selected);
+    }
+
+    .reader-workspace .rw-player-step:focus-visible {
+        background: var(--reading-raised);
+        box-shadow: inset 0 -2px var(--accent);
+    }
+
+    .rw-player .rw-player-rate {
+        margin-inline: 0;
+    }
+
+    .reader-workspace .rw-player .rw-player-rate .rw-choice > button {
+        padding-inline: 2px;
+        min-height: 44px;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--accent);
+    }
+
+    .rw-player .rw-choice-options {
+        max-height: calc(100dvh - var(--app-header-height, 0px) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 88px);
+        overscroll-behavior: contain;
+    }
+
+    .rw-media-only .rw-player .rw-choice-options {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        top: calc(100% + 8px);
+        bottom: auto;
+    }
+
+    .rw-player .rw-choice-options [role=option] {
+        min-height: 44px;
+        font-size: 14px;
+    }
+}
+
+@media (max-width: 560px) {
+    .reader-workspace:not(.rw-media-only) .rw-player {
+        padding: 0 10px 8px;
+    }
+
+    .reader-workspace:not(.rw-media-only) .rw-player .rw-player-main {
+        flex-wrap: wrap;
+        reading-flow: flex-visual;
+        justify-content: space-between;
+        gap: 0;
+    }
+
+    .reader-workspace:not(.rw-media-only) .rw-player-track {
+        order: -2;
+        flex-basis: 100%;
+    }
+
+    .rw-player .rw-player-follow {
+        order: -1;
+    }
+
+    .rw-media-only .rw-player-track {
+        display: block;
+    }
+
+    .reader-workspace.rw-media-only .rw-player-time {
+        display: flex;
+        margin-top: -12px;
+        pointer-events: none;
+    }
+}
+
+@media (max-width: 340px) {
+    .reader-workspace:not(.rw-media-only) .rw-player:has(.rw-show-picture) {
+        padding-inline: 5px;
+    }
+}

@@ -7,7 +7,7 @@ const allModes: { value: ReadingMode; label: string; path: string }[] = [
     { value: 'summary', label: '摘要', path: 'M6 3h12v18H6z M9 7h6 M9 11h6 M9 15h4' },
 ];
 
-export function ReadingModeTabs({ mode, id, onChange }: { mode: ReadingMode; id: string; onChange: (mode: ReadingMode) => void }) {
+export function ReadingModeTabs({ mode, id, onChange, fromSummary }: { mode: ReadingMode; id: string; onChange: (mode: ReadingMode) => void; fromSummary?: boolean }) {
     const modes=allModes.filter(item=>item.value!=='transcript'||mode==='transcript');
     const move = (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
@@ -24,7 +24,9 @@ export function ReadingModeTabs({ mode, id, onChange }: { mode: ReadingMode; id:
         <button key={item.value} type="button" role="tab" id={`${id}-${item.value}`} aria-controls={`${id}-panel`}
             aria-selected={mode === item.value} tabIndex={mode === item.value ? 0 : -1} data-mode={item.value}
             onClick={() => { if (mode !== item.value) onChange(item.value); }}>
-            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={item.path}/></svg>{item.label}
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d={item.value==='summary'&&fromSummary?'M9 5 3 11l6 6M3 11h12a5 5 0 0 1 5 5v3':item.path}/>
+            </svg>{item.value==='summary'&&fromSummary?'返回摘要':item.label}
         </button>
     )}</div>;
 }

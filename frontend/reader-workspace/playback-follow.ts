@@ -144,7 +144,11 @@ export function useReadingScroller(host:RefObject<HTMLDivElement|null>, onScroll
     },[host]);
     useEffect(()=>{
         const manual=(event:Event)=>{
-            if(event.target instanceof Element&&event.target.closest('dialog[open]'))return;
+            // Scrubbing or scrolling the speed picker doesn't hand the transcript back to manual scrolling.
+            if(event.target instanceof Element){
+                if(event.target.closest('dialog[open], .rw-player-rate [role=listbox]'))return;
+                if(event.type==='touchmove'&&event.target.closest('.rw-player-progress'))return;
+            }
             scroller.cancel();callbacks.current.onManualScroll();
         };
         const keyboard=(event:KeyboardEvent)=>{if(scrollKey(event))manual(event);};

@@ -268,11 +268,14 @@ try {
  await expect(page.locator('[data-source-id="cue-119"]')).toBeInViewport();
  assert.equal(await audio.evaluate((node,original)=>node===original,originalPlayer),true,'view changes retain the same media owner');
  assert.equal(await audio.evaluate(node=>node.paused),true,'source navigation never starts playback');
- await page.getByRole('button',{name:'返回摘要 ↑',exact:true}).click();
+ const returnSummary=page.getByRole('tab',{name:'返回摘要',exact:true});
+ await expect(returnSummary).toBeInViewport();
+ await returnSummary.click();
+ await expect(page.getByRole('button',{name:'03:58 · 核对原文',exact:true})).toBeFocused();
  await page.getByRole('button',{name:'03:58 · 核对原文',exact:true}).click();
  await expect(page.locator('[data-source-id="cue-119"]')).toBeInViewport();
  await page.screenshot({path:path.join(output,'citation-desktop.png')});
- await page.getByRole('button',{name:'返回摘要 ↑',exact:true}).click();await page.getByRole('button',{name:'回听摘要引用 · 03:58',exact:true}).click();
+ await returnSummary.click();await page.getByRole('button',{name:'回听摘要引用 · 03:58',exact:true}).click();
  await expect.poll(()=>audio.evaluate(node=>node.paused)).toBe(false);
  await audio.evaluate(node=>{node.currentTime=241;node.dispatchEvent(new Event('timeupdate'));});
  await expect.poll(()=>audio.evaluate(node=>node.paused)).toBe(false);
@@ -299,7 +302,8 @@ try {
  await page.setViewportSize({width:390,height:844});
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
  await page.screenshot({path:path.join(output,'citation-mobile.png')});
- await page.getByRole('button',{name:'返回摘要 ↑',exact:true}).click();await page.getByRole('button',{name:'继续阅读全文',exact:true}).click();
+ await expect(returnSummary).toBeInViewport();
+ await returnSummary.click();await page.getByRole('button',{name:'继续阅读全文',exact:true}).click();
  await expect(page.locator('.rw-reading-layout-compare')).toHaveCount(0);
  // Short, self-authored dialogue makes the speaker/continuation layout reviewable.
  const visual={...fixture,key:'reading-visual',title:'让对话，成为可以重读的文字 · 交互演示',notes:{},segments:[
