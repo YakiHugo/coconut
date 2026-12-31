@@ -29,6 +29,7 @@ export function useNavigation(store: AppStore, state: AppSnapshot) {
     useLayoutEffect(() => {
         // The reader restores its own anchor. A new page must not inherit
         // the window offset of the previous long transcript.
+        if (state.workspace === 'library' && document.activeElement?.closest('[data-shelf-key]')) return;
         if (state.workspace !== 'read' || !store.getDocument()?.segments.length) {
             window.scrollTo?.({top:0,behavior:'instant'});
         }
@@ -69,6 +70,7 @@ export function useNavigation(store: AppStore, state: AppSnapshot) {
         if (renderedRoute === previous.current || renderedRoute !== route(store.getSnapshot())) return;
         if (location.hash !== renderedRoute) history.pushState(null, '', renderedRoute);
         previous.current = renderedRoute;
+        if (state.workspace === 'library' && document.activeElement?.closest('[data-shelf-key]')) return;
         const heading = window.document.querySelector<HTMLElement>('#main-content h1');
         heading?.setAttribute('tabindex', '-1');
         heading?.focus({preventScroll: true});

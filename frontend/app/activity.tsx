@@ -21,7 +21,14 @@ export function ActivityCenter({save,tasks,onTaskHost}:{
         return()=>{document.removeEventListener('pointerdown',closeOutside);if(node?.open)node.close();trigger.current?.focus({preventScroll:true});};
     },[open]);
     return <div className="activity-center">
-        <button ref={trigger} type="button" className="activity-trigger" aria-haspopup="dialog" aria-expanded={open} aria-controls={id} onClick={()=>setOpen(true)}><span className="activity-indicator" data-active={tasks.running>0||undefined} data-attention={tasks.attention>0||undefined} aria-hidden="true"/><span>任务与状态</span>{tasks.total>0&&<span className="activity-count">{tasks.running||tasks.total}</span>}</button>
+        <button ref={trigger} type="button" className="activity-trigger" aria-haspopup="dialog" aria-expanded={open} aria-controls={id} onClick={()=>setOpen(true)}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m3 6 1.5 1.5L7 4.5M11 6h10M3 12l1.5 1.5L7 10.5M11 12h10M3 18l1.5 1.5L7 16.5M11 18h10"/>
+            </svg>
+            <span className="activity-indicator" data-active={tasks.running>0||undefined} data-attention={tasks.attention>0||undefined} aria-hidden="true"/>
+            <span className="toolbar-label">任务与状态</span>
+            {tasks.total>0&&<span className="activity-count">{tasks.running||tasks.total}</span>}
+        </button>
         <dialog ref={dialog} id={id} className="activity-panel" aria-labelledby={id+'-title'} onCancel={event=>{event.preventDefault();setOpen(false);}} onKeyDown={event=>{if(event.key==='Escape'&&!event.nativeEvent.isComposing){event.preventDefault();event.stopPropagation();setOpen(false);}}} onClose={()=>setOpen(false)}>
             <div className="activity-heading"><h2 id={id+'-title'}>任务与状态</h2><button ref={closeButton} type="button" aria-label="关闭任务与状态" onClick={()=>setOpen(false)}>×</button></div>
             <div className="activity-save"><span>书架保存</span><strong>{save.status==='saved'?'已保存':save.status==='pending'?'正在保存…':'保存未完成'}</strong></div>

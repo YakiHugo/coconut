@@ -48,7 +48,16 @@ try{
   async function feedAborted(){await expect.poll(()=>fixture.calls.findLast(call=>call.url===sourceFeed)?.signal?.aborted).toBe(true);}
   async function screenshot(name){const size=await page.evaluate(()=>({viewport:innerWidth,document:document.documentElement.scrollWidth}));assert.ok(size.document<=width+1,'Discovery horizontal overflow '+JSON.stringify(size));await page.screenshot({path:path.join(output,`source-${name}-${width}.png`),fullPage:true});}
   const beforeDiscovery={...fixture.counts};await page.goto(origin);await expect(page.getByRole('heading',{name:'coconut'})).toBeVisible();
-  await page.getByLabel('播客或视频链接').fill(sourceFeed);await page.getByRole('button',{name:'打开链接',exact:true}).click();await expect(multilingual()).toBeVisible();
+  // An immediate clipboard result must not turn the same click into a form submission.
+  await page.evaluate(feed=>{
+   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>`分享节目 ${feed}。`}});
+   window.sourceSubmits=0;
+   document.addEventListener('submit',()=>window.sourceSubmits++,true);
+  },sourceFeed);
+  await page.getByRole('button',{name:'粘贴链接',exact:true}).click();
+  await expect(page.getByLabel('播客或视频链接')).toHaveValue(sourceFeed);
+  assert.equal(await page.evaluate(()=>window.sourceSubmits),0);
+  await page.getByRole('button',{name:'打开链接',exact:true}).click();await expect(multilingual()).toBeVisible();
   const episodeSearch=page.getByRole('searchbox',{name:'查找当前列表的单集'}),episodeRows=page.locator('.episode-list article');
   await expect(episodeRows).toHaveCount(20);await expect(page.locator('.episode-warning')).toContainText('来源列表不完整');await expect(multilingual()).toContainText('时长 1:02:03');
   await expect(page.locator('.episode-warnings')).toContainText('发布者提供的文字稿');

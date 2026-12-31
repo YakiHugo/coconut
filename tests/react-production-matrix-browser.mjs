@@ -255,10 +255,25 @@ try{
   const fixtures=notebookSources(core),viewKey='coconut-reading-view-defaults-v1',view=JSON.stringify({version:1,views:fixtures.documents.filter(doc=>doc.segments.length).map(doc=>[doc.key,'cue-3','summary'])});
   delete fixtures.audio.podcast_source;fixtures.audio.local_media_source={version:1,kind:'audio',name:'Authored native mock',size:wav(150).length,last_modified:1,type:'audio/wav',fingerprint:'b'.repeat(64)};for(const document of fixtures.documents)core.validate(document);
   const service=await startService('notebook-'+width),notebook=await contextFor(service,{width,bridge:true,remembered:[fixtures.audio.key],preferences:{[viewKey]:view},seed:JSON.stringify({documents:fixtures.documents,active:fixtures.long.key})}),page=notebook.page;
-  const openNotebook=async query=>{await page.getByRole('button',{name:/^我的内容/}).click();await page.getByRole('button',{name:'笔记与摘录',exact:true}).click();await page.getByRole('searchbox',{name:'查找内容',exact:true}).fill(query);await expect(page.getByRole('button',{name:'打开来源',exact:true})).toHaveCount(1);};
+  if(width===390){
+   const viewport=page.viewportSize();
+   await page.setViewportSize({width,height:568});
+   await page.getByRole('button',{name:/^我的内容/}).click();
+   const last=page.locator('.library-documents .document-card').last();
+   await last.scrollIntoViewIfNeeded();
+   const before=await last.evaluate(node=>({top:node.getBoundingClientRect().top,scrollY}));
+   assert.ok(before.scrollY>0);
+   await last.click();
+   await expect(page.locator('.reader-workspace')).toBeVisible();
+   await page.goBack();
+   await expect(last).toBeFocused();
+   assert.ok(Math.abs((await last.boundingBox()).y-before.top)<2);
+   await page.setViewportSize(viewport);
+  }
+  const openNotebook=async query=>{await page.getByRole('button',{name:/^我的内容/}).click();await page.getByRole('button',{name:'笔记与摘录',exact:true}).click();await page.getByRole('searchbox',{name:'查找笔记与摘录',exact:true}).fill(query);await expect(page.getByRole('button',{name:'打开来源',exact:true})).toHaveCount(1);};
   await openNotebook('Needle cue note');await page.locator('.library-page input[type=checkbox]').check();await page.getByRole('button',{name:'打开来源',exact:true}).click();
   await expect(page.locator('[data-source-id="cue-80"]')).toBeFocused();await expect(page.locator('.rw-current')).toHaveAttribute('data-cue-id','cue-80');await expect(page.locator('[data-cue-id="cue-80"] details,.rw-records')).toHaveCount(0);assert.deepEqual((await record(service,fixtures.long.key)).document.notes,{...fixtures.long.notes});await expect(page.getByRole('navigation',{name:'片段分页'})).toHaveCount(0);await shot(page,'notebook-source',width);assert.deepEqual(JSON.parse(await page.evaluate(key=>localStorage.getItem(key),viewKey)).views.sort(),JSON.parse(view).views.sort());
-  await page.goBack();await expect(page.getByRole('searchbox',{name:'查找内容',exact:true})).toHaveValue('Needle cue note');await expect(page.locator('.library-page input[type=checkbox]')).toBeChecked();await expect(page.getByRole('button',{name:'打开来源',exact:true})).toBeFocused();await page.getByRole('button',{name:'打开来源',exact:true}).click();await expect(page.locator('[data-source-id="cue-80"]')).toBeFocused();
+  await page.goBack();await expect(page.getByRole('searchbox',{name:'查找笔记与摘录',exact:true})).toHaveValue('Needle cue note');await expect(page.locator('.library-page input[type=checkbox]')).toBeChecked();await expect(page.getByRole('button',{name:'打开来源',exact:true})).toBeFocused();await page.getByRole('button',{name:'打开来源',exact:true}).click();await expect(page.locator('[data-source-id="cue-80"]')).toBeFocused();
   await openNotebook('Needle cue note');await page.getByRole('button',{name:'内容',exact:true}).click();await page.getByRole('searchbox',{name:'查找内容',exact:true}).fill(fixtures.long.title);await page.locator('.library-page li button').filter({hasText:fixtures.long.title}).click();await expect(page.locator('.rw-mode-tabs [aria-selected=true]')).toHaveAttribute('data-mode','summary');assert.deepEqual(JSON.parse(await page.evaluate(key=>localStorage.getItem(key),viewKey)).views.sort(),JSON.parse(view).views.sort());
   for(const kind of ['current','stale','missing','reordered']){
    await openNotebook('Needle '+kind+' excerpt');await page.getByRole('button',{name:'打开来源',exact:true}).click();

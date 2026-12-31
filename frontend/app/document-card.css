@@ -79,9 +79,12 @@
 .react-app .document-summary-link:active { background:var(--home-edge); }
 .react-app .document-summary-link:focus-visible { text-decoration:underline; text-underline-offset:3px; }
 @media (max-width:760px) {
-    .react-app .document-card { grid-template-columns:46px minmax(0,1fr); gap:12px; padding-inline:4px; }
-    .document-card-details strong { font-size:16px; }
-    .document-card-excerpt { font-size:13px; }
-    .react-app .document-summary-link { min-height:42px; bottom:2px; right:0; }
-    .react-app .recent-transcripts .document-card { padding-inline:12px; }
+    .library-documents .document-card { grid-template-columns:44px minmax(0,1fr); gap:10px; padding:12px 2px; }
+    .library-documents .document-card-cover { align-self:start; margin-top:2px; }
+    .library-documents .document-card-details { gap:4px; }
+    .library-documents .document-card-details strong { font-size:16px; letter-spacing:-.015em; text-wrap:pretty; }
+    .library-documents .document-card-excerpt { font-size:13px; line-height:1.55; text-wrap:balance; }
+    .library-documents .document-card-details small { gap:4px 10px; }
+    .react-app .document-summary-link { min-height:44px; bottom:0; right:0; font-size:13px; }
+    .document-card:has(+.document-summary-link) small { padding-right:82px; }
 }

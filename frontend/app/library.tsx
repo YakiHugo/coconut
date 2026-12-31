@@ -1,5 +1,5 @@
 import {ChoicePicker} from '../reader-workspace/controls';
-import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,useSyncExternalStore} from 'react';
 import {DocumentCard} from './document-card';
 import {createLibraryIndex, defaultLibraryFilters, groupOptions, sortOptions, type LibraryFilters} from './library-index';
 import {ResumeEntry} from './discover-home';
@@ -13,7 +13,9 @@ const searchScopes=[
  {value:'translations',label:'译文'},
  {value:'notes',label:'笔记'},
 ];
-const sessions=new WeakMap<AppStore,{query:string;scope:string;mode:string;limit:number;selected:string[];sourceKey?:string;documents:readonly Document[];filters:LibraryFilters}>();
+type ShelfPosition={key:string;action:number;top:number};
+const sessions=new WeakMap<AppStore,{query:string;scope:string;mode:string;limit:number;selected:string[];position?:ShelfPosition;documents:readonly Document[];filters:LibraryFilters}>();
+const openAction='.document-card,.document-summary-link,.library-match,[data-notebook-source]';
 const core=()=> (window as any).Coconut;
 function download(name:string,text:string){const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 
@@ -28,8 +30,6 @@ function ShelfFacet({label, value, options, onChange}: {
                 <span>{option.label}</span><span>{option.count}</span>
             </button>)}
         </div>
-        <ChoicePicker label={label} value={value} onChange={onChange}
-            options={options.map(option=>({value:option.value,label:`${option.label} · ${option.count}`}))}/>
     </div>;
 }
 
@@ -40,7 +40,7 @@ export function Library({store,onOpenSource,onOpenMatch,onReadSummary}:{
     onReadSummary:(doc:Document)=>void;
 }){
  const session=sessions.get(store);
- const sourceKey=useRef(session?.sourceKey),returnFocus=useRef(sourceKey.current),host=useRef<HTMLElement|null>(null);
+ const restore=useRef(session?.position),host=useRef<HTMLElement|null>(null);
  const [backupSelection]=useState(()=>core().createLibraryBackupSelection()),[,refreshSelection]=useState(0);
  const [managing,setManaging]=useState(false);
  const state=useSyncExternalStore(store.subscribe,store.getSnapshot);
@@ -57,7 +57,7 @@ export function Library({store,onOpenSource,onOpenMatch,onReadSummary}:{
  };
  const isNotebook = mode === 'notebook';
  const needle = query.trim().toLocaleLowerCase();
- useEffect(()=>{sessions.set(store,{query,scope,mode,limit,filters,selected,sourceKey:sourceKey.current,documents:state.documents});},[store,query,scope,mode,limit,filters,selected,state.documents]);
+ useEffect(()=>{sessions.set(store,{query,scope,mode,limit,filters,selected,documents:state.documents});},[store,query,scope,mode,limit,filters,selected,state.documents]);
  const [searchTick,refreshSearch]=useState(0);
  const [searchState,setSearchState]=useState<{job:any;query:string;scope:string;documents:readonly Document[]}|null>(null);
  const [notebookState,setNotebookState]=useState<{job:any;query:string;documents:readonly Document[]}|null>(null);
@@ -79,9 +79,24 @@ export function Library({store,onOpenSource,onOpenMatch,onReadSummary}:{
  const searchJob=mode==='documents'&&searchState&&searchState.query===query&&searchState.scope===scope&&searchState.documents===state.documents?searchState.job:null;
  const notebookJob=mode==='notebook'&&notebookState&&notebookState.query===query&&notebookState.documents===state.documents?notebookState.job:null;
  const captures:NotebookCapture[]=notebookJob?.pending?[]:notebookJob?.captures||[];
- useEffect(()=>{const key=returnFocus.current;if(mode!=='notebook'||!key||notebookJob?.pending)return;const button=[...host.current?.querySelectorAll<HTMLButtonElement>('[data-notebook-source]')||[]].find(node=>node.dataset.notebookSource===key);if(button){const frame=requestAnimationFrame(()=>{if(button.isConnected){returnFocus.current=undefined;button.focus();}});return()=>cancelAnimationFrame(frame);}},[mode,notebookJob?.pending,captures]);
  const index=useMemo(()=>createLibraryIndex(state.documents,core()),[state.documents]);
  const pending = isNotebook ? (!notebookJob || notebookJob.pending) : !!needle && (!searchJob || searchJob.pending);
+ // Results can arrive after navigation. Restore the chosen row, not a page
+ // offset that would drift when the resume shortcut or a new item appears.
+ useLayoutEffect(()=>{
+    const anchor=restore.current;
+    if(pending||!anchor||!host.current)return;
+    restore.current=undefined;
+    const row=Array.from(host.current.querySelectorAll<HTMLElement>('[data-shelf-key]')).find(node=>node.dataset.shelfKey===anchor.key);
+    const actions=row?.querySelectorAll<HTMLButtonElement>(openAction);
+    const button=actions?.[anchor.action]??actions?.[0];
+    if(!button)return;
+    const bounds=button.getBoundingClientRect();
+    const header=host.current.closest('.react-app')?.querySelector('.app-sidebar')?.getBoundingClientRect().bottom??0;
+    const top=Math.max(header,Math.min(anchor.top,window.innerHeight-bounds.height));
+    window.scrollTo?.({top:window.scrollY+bounds.top-top,behavior:'instant'});
+    button.focus({preventScroll:true});
+ },[pending]);
  // Cooperative searches mutate the job in place. Only publish a finished set,
  // including collections (which have titles but no live transcript).
  const shelf=useMemo(()=>{
@@ -133,8 +148,18 @@ export function Library({store,onOpenSource,onOpenMatch,onReadSummary}:{
  const backupCount = managing ? backupSelection.visibleCount(state.documents) : 0;
  const resultCount = isNotebook ? captures.length : shelf.count;
  const showControls=!isNotebook&&(state.documents.length>0||filtered);
+ const facets = [
+    {label:'来源', options:shelf.sources, value:filters.source, onChange:(source:string)=>changeFilters({source})},
+    {label:'状态', options:shelf.statuses, value:filters.status, onChange:(status:string)=>changeFilters({status})},
+ ];
 
- return <section className="library-page" ref={host} aria-labelledby="library-title">
+ return <section className="library-page" ref={host} aria-labelledby="library-title" onClickCapture={event=>{
+    const button=(event.target as Element).closest<HTMLButtonElement>(openAction);
+    const row=button?.closest<HTMLElement>('[data-shelf-key]');
+    if(!button||!row?.dataset.shelfKey)return;
+    const position={key:row.dataset.shelfKey,action:Array.from(row.querySelectorAll(openAction)).indexOf(button),top:button.getBoundingClientRect().top};
+    sessions.set(store,{query,scope,mode,limit,filters,selected,position,documents:state.documents});
+ }}>
     <header className="library-heading">
         <h1 id="library-title">书架</h1>
         <nav aria-label="书架视图" className="library-tabs">
@@ -146,7 +171,7 @@ export function Library({store,onOpenSource,onOpenMatch,onReadSummary}:{
     </header>
     <div className="library-tools">
         <div className="library-search">
-            <label className="visually-hidden" htmlFor="library-query">查找内容</label>
+            <label className="visually-hidden" htmlFor="library-query">{isNotebook?'查找笔记与摘录':'查找内容'}</label>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
                 <circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>
             </svg>
@@ -157,28 +182,35 @@ export function Library({store,onOpenSource,onOpenMatch,onReadSummary}:{
             }} options={searchScopes}/>}
         </div>
         {showControls&&<div className="shelf-order">
+            {facets.map(({label,options,value,onChange}) =>
+                <div key={label} className="shelf-picker" data-filtered={value!=='all'}>
+                    <ChoicePicker label={label} value={value} onChange={onChange}
+                        options={options.map(option=>({value:option.value,label:option.value===value
+                            ? option.label : `${option.label} · ${option.count}`}))}/>
+                </div>)}
             <ChoicePicker label="分组" value={filters.group} options={groupOptions} onChange={group=>changeFilters({group})}/>
             <ChoicePicker label="排序" value={filters.sort} options={sortOptions} onChange={sort=>changeFilters({sort})}/>
         </div>}
         {!isNotebook && (managing || state.documents.length > 0) &&
-            <button className="library-secondary library-manage" type="button" onClick={() => {
+            <button className="library-secondary library-manage" type="button" aria-pressed={managing} onClick={() => {
                 setManaging(!managing); setRemoving(null);
             }}>{managing ? '完成' : '管理'}</button>}
-        {managing && <div className="library-backup">
-            <span role="status">已选 {backupCount} 篇</span>
-            <button className="library-secondary library-export" disabled={!backupCount} type="button" onClick={exportSelected}>导出所选篇目 JSON</button>
-        </div>}
-        {store.canUndoRemove() && <button className="library-secondary" type="button" onClick={() => void store.undoRemove()}>撤销最近移除</button>}
+        {store.canUndoRemove() && <button className="library-secondary library-undo" type="button" onClick={() => void store.undoRemove()}>撤销最近移除</button>}
     </div>
+    {managing && <div className="library-backup">
+        <span role="status">已选 {backupCount} 篇</span>
+        <button className="library-secondary library-export" disabled={!backupCount} type="button" onClick={exportSelected}>导出所选篇目 JSON</button>
+    </div>}
     <div className={showControls?'shelf-layout':undefined}>
     {showControls&&<aside className="shelf-filters" aria-label="筛选">
-        <ShelfFacet label="来源" options={shelf.sources} value={filters.source} onChange={source=>changeFilters({source})}/>
-        <ShelfFacet label="状态" options={shelf.statuses} value={filters.status} onChange={status=>changeFilters({status})}/>
-        {filtered&&<button type="button" className="library-secondary shelf-reset" onClick={()=>changeFilters({source:'all',status:'all'})}>清除筛选</button>}
+        {facets.map(facet=><ShelfFacet key={facet.label} {...facet}/>)}
     </aside>}
     <div className="shelf-content" aria-busy={pending}>
     {!isNotebook && !needle && !managing && !filtered && <ResumeEntry store={store}/>}
-    {(needle||filtered)&&!isNotebook&&!pending&&<p className="shelf-count" role="status">{resultCount} 篇</p>}
+    {(needle||filtered)&&!isNotebook&&<div className="shelf-count">
+        {!pending&&<span role="status">{resultCount} 篇</span>}
+        {filtered&&<button type="button" className="library-secondary shelf-reset" onClick={()=>changeFilters({source:'all',status:'all'})}>清除筛选</button>}
+    </div>}
     {isNotebook ? <>
         {captures.length>0&&<div className="library-notebook-tools">
             {selected.length>0&&<>
@@ -189,22 +221,18 @@ export function Library({store,onOpenSource,onOpenMatch,onReadSummary}:{
                 state.documents, [...new Set(captures.map(capture => capture.documentKey))],
             ))}>导出匹配篇目的全部笔记与摘录</button>
         </div>}
-        <ol className="library-captures">{captures.slice(0,limit).map(capture => <li key={capture.key}>
+        <ol className="library-captures">{captures.slice(0,limit).map(capture => <li key={capture.key} data-shelf-key={capture.key}>
             <label><input type="checkbox" checked={selected.includes(capture.key)} onChange={event => {
                 const checked = event.target.checked;
                 setSelected(old => checked ? [...old,capture.key] : old.filter(key => key !== capture.key));
             }}/>{state.documents.find(doc => doc.key === capture.documentKey)?.title}</label>
             {capture.text && <p>{capture.text}</p>}
             {capture.note && <p>{capture.note}</p>}
-            <button type="button" className="library-secondary" data-notebook-source={capture.key} onClick={() => {
-                sourceKey.current = capture.key;
-                sessions.set(store,{query,scope,mode,limit,filters,selected,sourceKey:capture.key,documents:state.documents});
-                onOpenSource(capture);
-            }}>打开来源</button>
+            <button type="button" className="library-secondary" data-notebook-source={capture.key} onClick={() => onOpenSource(capture)}>打开来源</button>
         </li>)}</ol>
     </> : !pending&&shelf.groups.map(group=><section className="shelf-group" key={group.key}>
         {group.label&&<h2><span translate="no">{group.label}</span><small>{group.count}</small></h2>}
-        <ul className={needle ? 'library-results' : 'library-documents'}>{group.documents.map(doc => <li key={doc.key}>
+        <ul className={needle ? 'library-results' : 'library-documents'}>{group.documents.map(doc => <li key={doc.key} data-shelf-key={doc.key}>
         {needle ? <LibrarySearchResult doc={doc} query={query} scope={scope} saved={searchJob.savedHits.get(doc)}
             onOpen={target => openResult(doc,target)}/>
             : <DocumentCard document={doc} onOpen={store.select} onReadSummary={managing?undefined:onReadSummary}/>}
