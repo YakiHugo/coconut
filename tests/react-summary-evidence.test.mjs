@@ -19,6 +19,22 @@ test('summary history continuously renders opened evidence, retains exact order 
  assert.equal(dialog().open,false,'retired dialog event cannot open replacement evidence');assert.deepEqual(ids(),[]);
  await openEvidence();assert.equal(ids()[0],'source-0','replacement requires its own explicit opening');
  flushSync(()=>dialog().dispatchEvent(new win.Event('cancel',{cancelable:true})));await settle();assert.equal(dialog().open,false);assert.equal(win.document.activeElement,trigger());
- doc.ai_answers=[{...answer,input_snapshot:undefined}];render();await settle();await openEvidence();assert.match(dialog().textContent,/未保存完整发送原文/);assert.deepEqual(ids(),[]);
+ // Imported text can include forged IDs, HTML, or links dressed as real references.
+ const mixed={...answer,answer:'## 发现\n- **结论 [source-0]** [absent] [source-2]\n- [source-0](https://example.invalid/) <img src=x>',citations:['source-0','absent']};
+ doc.ai_answers=[mixed];render();
+ const body=()=>host.querySelector('.rw-summary-body'),references=()=>host.querySelector('nav[aria-label="摘要引用"]');
+ assert.equal(body().querySelector('img,a'),null);
+ assert.equal(body().querySelectorAll('button').length,1);
+ flushSync(()=>body().querySelector('button').click());assert.equal(navigated,'source-0');
+ const original=doc.segments;
+ doc.segments=[{...original[0],text:'Later replacement text'},...original.slice(1)];
+ doc.ai_answers=[{...mixed}];render();
+ assert.equal(body().querySelector('button'),null);
+ assert.equal(references().querySelector('button'),null);
+ assert.match(references().textContent,/Historical source 0/);assert.doesNotMatch(references().textContent,/Later replacement text/);
+ doc.segments=original;
+ doc.ai_answers=[{...mixed,input_snapshot:undefined}];render();await settle();
+ assert.equal(body().querySelector('button'),null);assert.doesNotMatch(references().textContent,/Historical source 0/);
+ await openEvidence();assert.match(dialog().textContent,/未保存完整发送原文/);assert.deepEqual(ids(),[]);
  }finally{flushSync(()=>root.unmount());URL.createObjectURL=createURL;URL.revokeObjectURL=revokeURL;for(const name of Object.keys(previous)){if(previous[name])Object.defineProperty(globalThis,name,previous[name]);else delete globalThis[name];}await win.happyDOM.close();await rm(temp,{recursive:true,force:true});}
 });

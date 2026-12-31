@@ -81,6 +81,8 @@ export type ReaderNavigationRequest = {reviewIssue?:boolean;id:number;documentKe
     | {cueId?:never;source:{document:ReaderDocument;target:ReaderSourceTarget}}
 );
 export interface ReaderWorkspaceProps extends ReaderSnapshot {
+    aiTrigger?: import('react').ReactNode;
+    aiOpen?: boolean;
     chineseScript?:string;
     readabilityPanel?: import('react').ReactNode;
     resourcePanel?: import('react').ReactNode;

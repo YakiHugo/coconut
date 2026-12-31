@@ -1,6 +1,6 @@
 import {useId,useState} from 'react';
 import {ReaderDialog} from '../reader-workspace/controls';
-import type {AiCommands, AiSnapshot} from './contracts';
+import {consentText,modelPlaceholder,type AiCommands,type AiSnapshot} from './contracts';
 
 export function SummaryConfirmation({snapshot:s, commands, onClose, onShowTasks}:{
     snapshot: AiSnapshot;
@@ -20,27 +20,26 @@ export function SummaryConfirmation({snapshot:s, commands, onClose, onShowTasks}
             <div className="summary-settings">
                 <fieldset disabled={s.busy}>
                     <legend>提供商</legend>
-                    <label><input type="radio" name={`summary-provider-${id}`} checked={s.provider==='codex'} onChange={()=>configure({provider:'codex'})}/>Codex CLI</label>
-                    <label><input type="radio" name={`summary-provider-${id}`} checked={s.provider==='claude'} onChange={()=>configure({provider:'claude'})}/>Claude CLI</label>
+                    {s.providers.map(({value,label})=><label key={value}><input type="radio" name={`summary-provider-${id}`} checked={s.provider===value} onChange={()=>configure({provider:value})}/>{label}</label>)}
                 </fieldset>
                 <label className="summary-model">模型
-                    <input type="text" value={s.model} disabled={s.busy} placeholder="留空使用 CLI 默认模型" onChange={event=>configure({model:event.target.value})}/>
+                    <input type="text" value={s.model} disabled={s.busy} readOnly={s.provider==='ollama'} placeholder={modelPlaceholder(s.provider)} onChange={event=>configure({model:event.target.value})}/>
                 </label>
                 <fieldset disabled={s.busy}>
                     <legend>执行方式</legend>
-                    <label><input type="radio" name={`summary-execution-${id}`} checked={!background} onChange={()=>configure({execution:'foreground'})}/>保持此页打开，逐批保存</label>
-                    <label><input type="radio" name={`summary-execution-${id}`} checked={background} onChange={()=>configure({execution:'background'})}/>本机后台执行，关闭页面后继续</label>
+                    <label><input type="radio" name={`summary-execution-${id}`} checked={!background} onChange={()=>configure({execution:'foreground'})}/>保持此页打开</label>
+                    <label><input type="radio" name={`summary-execution-${id}`} checked={background} onChange={()=>configure({execution:'background'})}/>本机后台运行</label>
                 </fieldset>
             </div>
             <div className="summary-readiness">
                 <button type="button" disabled={s.busy} onClick={()=>{setSubmitted(false);void commands.connect();}}>检查本地 AI 连接</button>
-                <p role="status">{!s.connected&&s.message?s.message:s.readiness.reason}</p>
+                {(s.connected||s.message)&&<p role="status">{s.connected?s.readiness.reason:s.message}</p>}
             </div>
             <div className="summary-scope">{s.scopeNotice.split('\n').map((line,index)=>
                 <p key={index}>{line}</p>)}</div>
             <label className="summary-consent">
                 <input type="checkbox" checked={s.consent} disabled={!ready} onChange={event=>commands.consent(event.target.checked)}/>
-                我确认上述范围、提供商与模型，同意发送原文并使用订阅额度{background?'，离开页面后继续执行':''}。
+                {consentText(s)}
             </label>
             {s.busy?<p role="status">{background?'正在提交后台任务…':'正在生成摘要…'}</p>
                 :s.connected&&(submitted||s.unsavedContent)&&s.message&&<p role="status">{s.message}</p>}

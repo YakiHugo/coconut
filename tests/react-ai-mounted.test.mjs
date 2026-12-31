@@ -40,7 +40,9 @@ test('mounted foreground summary rejection after source navigation cannot replac
  await act(async()=>button('检查本地 AI 连接').click());await act(async()=>host.querySelector('input[type=checkbox]').click());
  await act(async()=>{button('执行本次任务').click();await new Promise(r=>setTimeout(r,0));});assert.equal(typeof reject,'function');const before=commits;
  await act(async()=>{value=structuredClone(value);value.segments[0].text='New authoritative source';revision++;controller.setDocument(value,String(revision));const error=Error('Old provider rejected');error.localProviderDetails={message:'Old private diagnostic'};reject(error);await new Promise(r=>setTimeout(r,0));});
- assert.equal(value.segments[0].text,'New authoritative source');assert.equal(commits,before);assert.ok(host.textContent.includes('New authoritative source'));assert.ok(!host.textContent.includes('Old provider rejected'));assert.ok(!button('查看本次本机错误详情'));assert.equal(host.querySelector('input[type=checkbox]').checked,false);
+ assert.equal(value.segments[0].text,'New authoritative source');assert.equal(commits,before);assert.ok(!host.textContent.includes('Old provider rejected'));assert.ok(!button('查看本次本机错误详情'));assert.equal(host.querySelector('input[type=checkbox]').checked,false);
+ await act(async()=>button('译文核对').click());
+ assert.ok(host.textContent.includes('New authoritative source'));
  await act(async()=>root.unmount());controller.dispose();host.remove();
 });
 test.after(async()=>{window.happyDOM.abort();await rm(dir,{recursive:true,force:true});});

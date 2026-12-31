@@ -6,8 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {directEpisodeFixture,directEpisodeEid,directEpisodeId,directEpisodeURL,directShowURL,directRSSURL,directMediaURL} from './fixtures/direct-episode-import.mjs';
 
-const helper=await build({entryPoints:['frontend/app/episode-link.ts'],bundle:true,format:'esm',platform:'node',write:false});
-const {resolveEpisodeLink}=await import('data:text/javascript;base64,'+Buffer.from(helper.outputFiles[0].contents).toString('base64'));
+import {resolveEpisodeLink} from '../shared/source-identity.mjs';
 const app=await build({entryPoints:['frontend/app/main.tsx'],bundle:true,format:'iife',platform:'browser',target:['es2022'],minify:true,define:{'process.env.NODE_ENV':'"production"'},outdir:'reader',write:false});
 const bundle=app.outputFiles.find(file=>file.path.endsWith('.js')).text,page=await readFile('reader/index.html','utf8');
 const scripts=await Promise.all([...page.matchAll(/<script src="([^"]+)"/g)].map(match=>match[1].split('?')[0]).filter(name=>name!=='react-app.js').map(name=>readFile('reader/'+name,'utf8')));

@@ -44,7 +44,7 @@ const domain = () => (window as unknown as {
 }).Coconut;
 const UNCONFIRMED_SAVE = '尚未保存。内容可能已更新或存储暂不可用，请保留草稿后重试。';
 export function ReaderWorkspace(props: ReaderWorkspaceProps) { return <WorkspaceSession key={props.document.key} {...props}/>; }
-function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onReadingPosition, onRequestAi, onDirtyChange, onMediaProgress, saveStatus, onVisibleSelection, navigationRequest, onNavigationHandled, initialView, onViewChange, shortcutsEnabled=false, onOpenSummary, aiReturnRequest, resourcePanel, sourcePanel, sourceStatus, subtitleImport, chineseScript='source' }: ReaderWorkspaceProps) {
+function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onReadingPosition, onRequestAi, onDirtyChange, onMediaProgress, saveStatus, onVisibleSelection, navigationRequest, onNavigationHandled, initialView, onViewChange, shortcutsEnabled=false, onOpenSummary, aiReturnRequest, aiTrigger, aiOpen, resourcePanel, sourcePanel, sourceStatus, subtitleImport, chineseScript='source' }: ReaderWorkspaceProps) {
     const modeTabsId = useId();
     const hasText=doc.segments.length>0;
     const canCalibrate=hasText&&media?.identity.startsWith('file-candidate-v1:');
@@ -647,7 +647,7 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
         }
     };
     const sourceUrl=safeSourceURL(doc.source_url);
-    return <article className={"reader-workspace"+(hasText?(media?" rw-has-player":""):" rw-media-only")} ref={scopeRef} data-following={following} tabIndex={0} aria-label="阅读与原声工作区">
+    return <article className={"reader-workspace"+(hasText?(media?" rw-has-player":""):" rw-media-only")} ref={scopeRef} data-following={following} inert={aiOpen} tabIndex={0} aria-label="阅读与原声工作区">
     <header className="rw-document-header">
         <h1 className="notranslate" translate="no" default-translate="no">{doc.title}</h1>
         <div className="rw-document-meta notranslate" translate="no" default-translate="no">
@@ -684,7 +684,11 @@ function WorkspaceSession({ document: doc, revision, media, onSaveDocument, onRe
     <h2>{doc.transcript_status==='processing'?'文字稿处理中':'暂无文字稿'}</h2>
     <div className="rw-transcript-actions">{sourceStatus}{subtitleImport}</div>
  </section> : <>
- <div className="rw-content-switch"><ReadingModeTabs mode={mode} id={modeTabsId} onChange={changeMode}/><button type="button" className="rw-search-trigger" data-native-command="find-transcript" ref={searchTrigger} aria-label="搜索文字稿" aria-expanded={searchOpen&&mode!=='summary'} aria-controls={`${modeTabsId}-search`} onClick={openSearch}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>查找</span></button></div>
+ <div className="rw-content-switch">
+    <ReadingModeTabs mode={mode} id={modeTabsId} onChange={changeMode}/>
+    {aiTrigger}
+    <button type="button" className="rw-search-trigger" data-native-command="find-transcript" ref={searchTrigger} aria-label="搜索文字稿" aria-expanded={searchOpen&&mode!=='summary'} aria-controls={`${modeTabsId}-search`} onClick={openSearch}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>查找</span></button>
+ </div>
  {mode==='passages'&&(availableReview||chapters.length>0)&&<div className="rw-review-version notranslate" translate="no" default-translate="no">
     {chapters.length>0&&<button type="button" onClick={()=>openTools('chapters')}>章节</button>}
     {availableReview&&<button type="button" onClick={()=>showReview(!activeReview)}>{activeReview?'查看基础稿':'查看精校稿'}</button>}
