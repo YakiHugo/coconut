@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createServer,request} from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { CODEX_DISABLED, CLAUDE_REQUIRED_FLAGS, normalizeModel, createProviders, safeEnvironment, runCommand } from '../server/providers.mjs';
 import { createTranslator, prepareTranslation, qualityWarnings, semanticUnits, termPresent } from '../server/translation.mjs';
@@ -26,6 +27,43 @@ test('safe environment removes credentials, custom provider overrides and relati
 });
 test('no provider lookup or process runs at adapter creation',()=>{
   const {calls} = fixture(); assert.equal(calls.length,0);
+});
+test('Ollama sends source only to the configured local model, never follows redirects or retries after cancellation',async t=>{
+  const model='authored:small',calls=[],started=Promise.withResolvers();
+  let mode='ok';
+  const server=createServer(async(req,res)=>{
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    const payload=JSON.parse(Buffer.concat(chunks).toString());
+    calls.push({path:req.url,payload});
+    if(req.url==='/api/show'){
+      res.end(JSON.stringify({details:{format:'gguf'},model_info:{'general.architecture':'test'},...(mode==='remote'?{remote_model:'remote'}:{})}));
+    }else if(mode==='redirect'){res.writeHead(307,{Location:'/unexpected'});res.end();}
+    else if(mode==='cancel'){started.resolve();}
+    else res.end(JSON.stringify({model,done:true,done_reason:'stop',message:{role:'assistant',content:JSON.stringify({answer:'Authored response',citations:['a']})}}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const ollamaRequest=(options,callback)=>{
+    assert.equal(options.hostname,'127.0.0.1');assert.equal(options.port,11434);assert.equal(options.agent,false);
+    return request({...options,port:server.address().port},callback);
+  };
+  const setup=COCONUT_OLLAMA_MODEL=>createProviders({environment:{COCONUT_OLLAMA_MODEL},ollamaRequest,find:()=>assert.fail('unexpected CLI fallback')});
+  const providers=setup(model),input={...question,provider:'ollama',model};
+  assert.equal((await setup('').status('ollama')).ready,false);
+  assert.equal((await setup('remote:cloud').status('ollama')).ready,false);
+  await assert.rejects(providers.ask({...input,model:'another'}));
+  await assert.rejects(providers.ask({...input,consent:false}));
+  assert.equal(calls.length,0);
+  assert.equal((await providers.status('ollama')).ready,true);
+  mode='remote';await assert.rejects(providers.ask(input),/本地模型/);
+  assert.deepEqual(calls,Array.from({length:2},()=>({path:'/api/show',payload:{model}})));
+  mode='ok';const result=await providers.ask(input);
+  assert.equal(result.provider,'ollama_local');assert.equal(result.requested_model,model);
+  assert.equal(calls.at(-1).payload.model,model);assert.match(calls.at(-1).payload.messages[1].content,/Quoted source/);
+  mode='redirect';await assert.rejects(providers.ask(input));
+  mode='cancel';const controller=new AbortController(),pending=providers.ask(input,{signal:controller.signal});
+  await started.promise;controller.abort();await assert.rejects(pending,{name:'AbortError'});
+  assert.deepEqual(calls.slice(2).map(call=>call.path),Array(3).fill(['/api/show','/api/chat']).flat());
 });
 test('ask is subscription-only and no tools, shell, credential forwarding or persistence',async()=>{
   const {providers,calls} = fixture(); const result = await providers.ask(question);

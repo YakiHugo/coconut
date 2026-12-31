@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createTaskStore } from '../server/tasks.mjs';
+import TaskClient from '../reader/task-client.js';
+import Core from '../reader/core.js';
 const submission=(overrides={})=>({protocolVersion:1,kind:'summary',idempotencyKey:'submission-1',document:{key:'doc',revision:'rev-1'},provider:'codex',consent:true,segments:[{id:'a',text:'Authored test source.'}],...overrides});
 const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
 async function setup(t,ask=async()=>({answer:'Summary',citations:['a']}),options={}){
@@ -227,16 +229,23 @@ test('archive identity is compared inside the write queue and remains enforced f
 });
 
 test('explicit model is immutable input, survives restart and reaches every summary stage',async t=>{
- const {store,calls,directory}=await setup(t,async data=>({answer:'Summary',citations:[data.segments[0].id],requested_model:data.model}));
- const input=submission({model:'authored-model',segments:[{id:'a',text:'A'.repeat(16000)},{id:'b',text:'B'.repeat(100)}]});
+ for(const [provider,identity,model] of [['codex','chatgpt_subscription','authored-model'],['kimi','kimi_cli','vendor/alias'],['ollama','ollama_local','local:small']]){
+ const {store,calls,directory}=await setup(t,async data=>({answer:'Summary',citations:[data.segments[0].id],requested_model:data.model,provider:identity}));
+ const doc={key:'doc',title:'Fixture',segments:[{id:'a',text:'A'.repeat(16000),start:0,end:1},{id:'b',text:'B'.repeat(100),start:1,end:2}]};
+ const input=TaskClient.submission(doc,{provider,model,revision:'rev-1',idempotencyKey:'submission-1',consent:true});
  const {task}=await store.submit(input);const done=await until(store,task.taskId,'succeeded');
- assert.equal(calls.length,3);assert.ok(calls.every(call=>call.data.model==='authored-model'));
- assert.equal(done.model,'authored-model');assert.equal(done.result.requested_model,'authored-model');
+ assert.equal(calls.length,3);assert.ok(calls.every(call=>call.data.model===model&&call.data.provider===provider));
+ const answer=TaskClient.resultFor(done,doc,'rev-1');
+ assert.equal(answer.provider,identity);assert.equal(answer.requested_model,model);
+ const saved=Core.validate({...doc,ai_answers:[answer]});
+ assert.equal(saved.ai_answers[0].requested_model,model);
+ assert.equal(TaskClient.recoveryFor({...done,result:{...answer,provider:'claude_subscription'}}),null);
  await assert.rejects(store.submit({...input,model:'other-model'}),error=>error.status===409);
- await assert.rejects(store.submit({...input,model:''}),error=>error.status===409);
+ await assert.rejects(store.submit({...input,model:''}),error=>error.status===(provider==='ollama'?400:409));
  await store.shutdown();let restartCalls=0;
  const recovered=await createTaskStore({directory,providers:{ask:async()=>{restartCalls++;}}});
  try{assert.deepEqual(await recovered.get(task.taskId),done);assert.equal((await recovered.submit(input)).created,false);assert.equal(restartCalls,0);}finally{await recovered.shutdown();}
+ }
 });
 test('default model retains legacy digest while invalid models never start tasks',async t=>{
  const {store,calls}=await setup(t);const first=await store.submit(submission());

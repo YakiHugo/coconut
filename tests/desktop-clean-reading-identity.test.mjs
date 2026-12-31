@@ -8,7 +8,7 @@ import {cleanReadingIdentity} from '../server/clean-reading.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const resourceFiles=['transcript_cleanup.py','transcript_boundaries.py','audio_vad.py','reader/disfluency.js','shared/reading-fallback.js'];
-const moduleFiles=['clean-reading.mjs','reading-fallback.mjs','providers.mjs','review-providers.mjs','provider-errors.mjs','client-access.mjs'];
+const moduleFiles=['clean-reading.mjs','reading-fallback.mjs','providers.mjs','ollama.mjs','review-providers.mjs','provider-errors.mjs','client-access.mjs'];
 async function stage(t,kind){
  const work=await realpath(await mkdtemp(path.join(tmpdir(),'coconut-clean-identity-')));
  t.after(()=>rm(work,{recursive:true,force:true}));
@@ -16,7 +16,7 @@ async function stage(t,kind){
  const serverDir=path.join(resources,'server');
  await mkdir(serverDir,{recursive:true});
  for(const name of moduleFiles)await copyFile(path.join(root,'server',name),path.join(serverDir,name));
- for(const name of [...resourceFiles,'reader/package.json','shared/package.json']){
+ for(const name of [...resourceFiles,'reader/package.json','reader/summary.js','shared/package.json']){
   await mkdir(path.dirname(path.join(resources,name)),{recursive:true});
   await copyFile(path.join(root,name),path.join(resources,name));
  }

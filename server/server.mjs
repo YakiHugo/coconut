@@ -6,6 +6,7 @@ import path from 'node:path';
 import {homedir} from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createProviders } from './providers.mjs';
+import Summary from '../reader/summary.js';
 import { createTranslator } from './translation.mjs';
 import { createPodcastSources } from './podcast-sources.mjs';
 import {createPublicFetcher} from './public-http.mjs';
@@ -211,7 +212,7 @@ export function createBridge({readerDirectory = path.resolve(ROOT,'../reader'), 
           if(action==='cancel'||action==='retry')return json(405,{error:'Method not allowed'});
           return json(200,{protocolVersion:1,ingestion:await ingestionExecutor[action==='result'?'result':'get'](id,{signal:controller.signal})});
         }
-        if (pathname === '/api/v1/executor') return json(200,{...(taskStore?.describe()||{protocolVersion:1,executor:{type:'local-node',online:true},supportedTaskKinds:['summary'],enabled:false,...(taskUnavailable?{unavailable:taskUnavailable}:{}),providers:{codex:{supported:true,availability:'not_checked'},claude:{supported:true,availability:'not_checked'}},remoteSubmission:false}),remoteSubmission:remote,client:client()});
+        if (pathname === '/api/v1/executor') return json(200,{...(taskStore?.describe()||{protocolVersion:1,executor:{type:'local-node',online:true},supportedTaskKinds:['summary'],enabled:false,...(taskUnavailable?{unavailable:taskUnavailable}:{}),providers:Object.fromEntries(Summary.providers.map(({value})=>[value,{supported:true,availability:'not_checked'}])),remoteSubmission:false}),remoteSubmission:remote,client:client()});
         if (pathname === '/api/v1/tasks' || /^\/api\/v1\/tasks\/[a-f0-9-]+(?:\/export)?$/.test(pathname)) {
           if(!taskStore)return json(503,{error:taskUnavailable?.message||'此执行器尚未配置持久任务目录',code:taskUnavailable?.code||'tasks_disabled'});
           if(req.method!=='GET')return json(405,{error:'Method not allowed'});
@@ -230,7 +231,7 @@ export function createBridge({readerDirectory = path.resolve(ROOT,'../reader'), 
         if (pathname === '/api/captions/session') return json(200,bilibiliSession&&capabilities.caption_import?await bilibiliSession.status():{supported:false,browser:'edge',connected:false,profile:null,profiles:[]});
         if (pathname === '/api/health') return json(200,{local_worker:false,runtime:'desktop-bridge',paid_processing:false,max_upload_bytes:0,capabilities,client:client(),caption_sources:captionSources,...(libraryLocation&&!remote?{library_storage:{...libraryLocation,enabled:!!libraryStore,unavailable:libraryUnavailable}}:{})});
         if (pathname === '/api/language-tools' && req.method === 'GET') return json(200,{translation_models:[],local_translation:false,ask_exact_selection:1,ask_edited_selection:1,capabilities,
-          ai:{codex:await providers.status('codex',{signal:controller.signal}),claude:await providers.status('claude',{signal:controller.signal})}});
+          ai:Object.fromEntries(await Promise.all(Summary.providers.map(async({value})=>[value,await providers.status(value,{signal:controller.signal})])))});
         if (pathname === '/api/jobs') return json(501,{error:'轻量版不提供处理队列，请重新检查本地服务能力'});
         if (developmentAssets && !pathname.startsWith('/api/')) {
           if (await developmentAssets(req,res,{pathname,access})) return;
@@ -301,7 +302,7 @@ export function createBridge({readerDirectory = path.resolve(ROOT,'../reader'), 
         res.writeHead(200,{'Content-Type':media.type,'Content-Length':media.body.length,'X-Coconut-Media-Kind':media.kind,
           'Content-Disposition':'inline; filename="'+media.filename+'"'});res.end(media.body);return;
       }
-      if (!data || typeof data !== 'object' || Array.isArray(data) || data.consent !== true) return json(400,{error:'请先确认发送范围和订阅额度'});
+      if (!data || typeof data !== 'object' || Array.isArray(data) || data.consent !== true) return json(400,{error:'请先确认发送范围、提供商和模型'});
       if (pathname === '/api/ask') return json(200,await providers.ask(data,{signal:controller.signal}));
       return json(200,{translations:await translate(data,{signal:controller.signal})});
     } catch (error) {
