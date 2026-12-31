@@ -20,7 +20,7 @@ export async function backgroundSummaryBridge(){
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'coconut-background-authored-'));
  const invocations=[],posts=[];let server,origin,taskDirectory='original';
  const providers=()=>createProviders({environment:{HOME:directory,PATH:'/usr/bin'},
-  find:async name=>{assert.ok(['codex','claude'].includes(name));return name==='codex'?'/authored-fake/codex':null;},
+  find:async name=>{assert.ok(['codex','claude','kimi'].includes(name));return name==='codex'?'/authored-fake/codex':null;},
   run:async(binary,args,options)=>{
    assert.equal(binary,'/authored-fake/codex');
    if(args.includes('--help'))return {code:0,stdout:'--ephemeral --ignore-user-config --ignore-rules --output-schema --sandbox --model',stderr:''};

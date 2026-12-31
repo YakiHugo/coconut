@@ -8,8 +8,7 @@ import {sourceDiscoveryFixture,sourceFeed,frenchTrack,upgradeTrack,audioFirstFix
 const bundle=await readFile('reader/react-app.js','utf8'),page=await readFile('reader/index.html','utf8');
 const scripts=await Promise.all([...page.matchAll(/<script src="([^"]+)"/g)].map(m=>m[1].split('?')[0]).filter(name=>name!=='react-app.js').map(name=>readFile('reader/'+name,'utf8')));
 const wait=async(check)=>{for(let i=0;i<300;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}assert.ok(check(),'UI did not settle');};
-const built=await build({entryPoints:['frontend/app/discovery-session.ts'],bundle:true,format:'esm',write:false,platform:'node'});
-const {exactSourceIdentity,matchingSourceDocuments}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+import {exactSourceIdentity,matchingSourceDocuments} from '../shared/source-identity.mjs';
 async function setup(fixture=sourceDiscoveryFixture(),seed=[]){
  const w=new Window({url:'http://localhost/'});Object.defineProperty(w,'crypto',{value:webcrypto});w.structuredClone=structuredClone;w.document.body.innerHTML='<div id="react-root"></div>';
  if(seed.length)w.localStorage.setItem('coconut-reader-v1',JSON.stringify({documents:seed,active:seed[0].key}));

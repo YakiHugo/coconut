@@ -40,7 +40,7 @@ test('startup, assets and health are passive; declared capabilities match runtim
 test('only explicit status endpoint probes agent status, no inference',async t=>{
   const {calls,origin} = await setup(t); const status = await (await fetch(origin+'/api/language-tools')).json();
   assert.equal(status.ask_exact_selection,1); assert.equal(status.local_translation,false); assert.equal(status.ai.codex.ready,false);
-  assert.deepEqual(calls,[['status','codex'],['status','claude']]);
+  assert.deepEqual(calls,Object.keys(status.ai).map(name=>['status',name]));
 });
 test('cross-origin, opaque-origin, missing Origin and DNS rebinding cannot start a local agent',async t=>{
   const {calls,origin,server} = await setup(t);

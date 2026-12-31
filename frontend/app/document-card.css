@@ -1,14 +1,15 @@
-.document-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: clamp(9px, 2vw, 20px); margin: 0; padding: 0; list-style: none; }
+.document-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(275px,100%),1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
 
 .document-grid > li { min-width: 0; }
 .recent-transcripts .document-grid > li { display: grid; }
 
 .react-app .document-card {
     display: grid;
-    grid-template-columns: minmax(0,1fr);
-    grid-template-rows: auto 1fr;
+    grid-template-columns: 66px minmax(0,1fr);
+    align-items: center;
+    gap: 18px;
     width: 100%;
-    padding: 0;
+    padding: 16px 12px;
     overflow: hidden;
     border: 1px solid var(--home-edge);
     border-radius: 12px;
@@ -16,56 +17,71 @@
     text-align: start;
 }
 
-.react-app .document-card:is(:hover,:active,:focus-visible) { background: var(--home-active); }
-.react-app .document-card:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 3px; }
+.react-app .document-card:is(:hover,:focus-visible) { background: var(--home-panel); }
+.react-app .document-card:active { background: var(--home-active); }
+.react-app .document-card:focus-visible strong { text-decoration: underline; text-underline-offset: 3px; }
 
 .document-card-cover {
     --cover-base: #dcebec;
     --cover-shade: #bed9d9;
     --cover-ink: #214646;
     display: grid;
-    grid-row: 1;
-    align-items: center;
-    aspect-ratio: 2.1;
+    aspect-ratio: 64 / 76;
     overflow: hidden;
-    padding: clamp(12px, 2.7vw, 30px);
-    background: radial-gradient(ellipse at 88% 135%, var(--cover-shade) 0 54%, transparent 54.5%), var(--cover-base);
+    border-radius: 3px 9px 9px 3px;
+    background: radial-gradient(ellipse at 90% 112%, var(--cover-shade) 0 40%, transparent 41%), var(--cover-base);
     color: var(--cover-ink);
 }
 
-.document-card-cover[data-cover=green] { --cover-base:#dfece0; --cover-shade:#bcd6bf; --cover-ink:#214935 }
-.document-card-cover[data-cover=amber] { --cover-base:#f3e8d4; --cover-shade:#dfc4a1; --cover-ink:#5d4028 }
-.document-card-cover[data-cover=violet] { --cover-base:#e7e1f3; --cover-shade:#cec1e9; --cover-ink:#493665 }
+.document-card-cover[data-cover=podcast] { --cover-base:#dfece0; --cover-shade:#bcd6bf; --cover-ink:#214935 }
+.document-card-cover:is([data-cover=bilibili],[data-cover=collection]) { --cover-base:#f3e8d4; --cover-shade:#dfc4a1; --cover-ink:#5d4028 }
+.document-card-cover:is([data-cover=youtube],[data-cover=local]) { --cover-base:#e7e1f3; --cover-shade:#cec1e9; --cover-ink:#493665 }
 
 :root[data-reader-theme=dark] .document-card-cover { --cover-base:#273d3c; --cover-shade:#324e4d; --cover-ink:#d9eeea }
-:root[data-reader-theme=dark] .document-card-cover[data-cover=green] { --cover-base:#273b30; --cover-shade:#365541; --cover-ink:#e1efd8 }
-:root[data-reader-theme=dark] .document-card-cover[data-cover=amber] { --cover-base:#3b3027; --cover-shade:#544033; --cover-ink:#fae8cf }
-:root[data-reader-theme=dark] .document-card-cover[data-cover=violet] { --cover-base:#362e4b; --cover-shade:#4b3d66; --cover-ink:#eee4fc }
+:root[data-reader-theme=dark] .document-card-cover[data-cover=podcast] { --cover-base:#273b30; --cover-shade:#365541; --cover-ink:#e1efd8 }
+:root[data-reader-theme=dark] .document-card-cover:is([data-cover=bilibili],[data-cover=collection]) { --cover-base:#3b3027; --cover-shade:#544033; --cover-ink:#fae8cf }
+:root[data-reader-theme=dark] .document-card-cover:is([data-cover=youtube],[data-cover=local]) { --cover-base:#362e4b; --cover-shade:#4b3d66; --cover-ink:#eee4fc }
 
-.document-card-excerpt {
+.document-card-excerpt, .document-card-details strong {
     display: -webkit-box;
     overflow: hidden;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
+    -webkit-line-clamp: 2;
     overflow-wrap: anywhere;
-    font-family: ui-serif, "Songti SC", Georgia, serif;
-    font-size: clamp(14px, 2vw, 20px);
-    line-height: 1.5;
 }
 
-.document-card-details { display: grid; align-content: start; gap: 4px; padding: 10px 13px 12px; overflow-wrap: anywhere; }
-.document-card-details strong { font-size: 14px; line-height: 1.4; }
-.document-card-details small { color: var(--home-muted); font-size: 12px; }
-
-.document-card-cover svg { width: 28px; height: 28px; justify-self: center; }
-
-@media (min-width: 761px) and (max-width: 920px) {
-    .document-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.document-card-cover svg { width:100%; }
+.document-card-details { display:grid; gap:5px; }
+.document-card-details strong { font-size:17px; line-height:1.45; font-weight:600; }
+.document-card-excerpt { color:var(--home-muted); font-size:14px; line-height:1.65; }
+.document-card-details small { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--home-muted); font-variant-numeric:tabular-nums; }
+.document-card-details small span:last-child { color:var(--home-action); }
+.react-app .recent-transcripts .document-card { grid-template-columns:44px minmax(0,1fr); gap:12px; }
+.recent-transcripts .document-card-details strong { font-size:15px; }
+.recent-transcripts .document-card-excerpt { font-size:13px; }
+.react-app .document-summary-link {
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    gap:3px;
+    position:absolute;
+    right:6px;
+    bottom:5px;
+    font-size:12px;
+    color:var(--home-action);
+    font-weight:600;
+    border:0;
+    min-height:36px;
+    padding:4px 7px;
+    border-radius:7px;
 }
-@media (max-width: 760px) {
-    .document-grid { grid-template-columns: 1fr; }
-    .react-app .document-card { min-height: 68px; grid-template-columns: 90px minmax(0,1fr); grid-template-rows: 1fr; }
-    .document-card-cover { grid-column: 1; aspect-ratio: auto; padding: 8px; }
-    .document-card-excerpt { font-size: 11px; line-height: 1.35; }
-    .document-card-details { grid-area: 1 / 2; align-content: center; }
+.document-card:has(+.document-summary-link) small { padding-right:76px; }
+.react-app .document-summary-link:active { background:var(--home-edge); }
+.react-app .document-summary-link:focus-visible { text-decoration:underline; text-underline-offset:3px; }
+@media (max-width:760px) {
+    .react-app .document-card { grid-template-columns:46px minmax(0,1fr); gap:12px; padding-inline:4px; }
+    .document-card-details strong { font-size:16px; }
+    .document-card-excerpt { font-size:13px; }
+    .react-app .document-summary-link { min-height:42px; bottom:2px; right:0; }
+    .react-app .recent-transcripts .document-card { padding-inline:12px; }
 }

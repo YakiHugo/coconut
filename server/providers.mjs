@@ -1,5 +1,7 @@
-/** Local official CLI adapters. No credential files, API fallback or shell execution. */
+/** Explicit reading providers. No credential files, automatic fallback or shell execution. */
 import {providerFailure} from './provider-errors.mjs';
+import {createOllamaProvider} from './ollama.mjs';
+import Summary from '../reader/summary.js';
 import { spawn } from 'node:child_process';
 import { access, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -13,13 +15,7 @@ const CLAUDE_SAFE = Object.freeze(['--safe-mode','--setting-sources','','--setti
 export const LANGUAGES = new Set(['zh','en','ja','ko','fr','de','es']);
 export const CLAUDE_REQUIRED_FLAGS = Object.freeze(['--safe-mode','--setting-sources','--settings','--print','--tools','--disallowedTools','--strict-mcp-config','--mcp-config','--no-session-persistence','--permission-mode','--max-turns','--output-format','--json-schema','--system-prompt','--model']);
 
-// A model is one CLI argument, never a command, path, URL or provider override.
-// This validates syntax only; the CLI and subscription decide availability.
-export function normalizeModel(value) {
-  if (value == null || value === '') return '';
-  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(value)) throw new Error('模型名称无效：请输入官方 CLI 支持的模型 ID 或别名，或留空使用默认模型');
-  return value;
-}
+export const normalizeModel=Summary.model;
 
 function prepareEditedSelection(value){
  if(!isObject(value)||value.version!==1||typeof value.block_text!=='string'||value.block_text.length>100000||typeof value.text!=='string'||!value.text.trim()||!Number.isSafeInteger(value.from)||!Number.isSafeInteger(value.to)||value.from<0||value.to<=value.from||value.to>value.block_text.length||value.text!==value.block_text.slice(value.from,value.to))throw new Error('编辑稿选文无效');
@@ -44,7 +40,7 @@ export function safeEnvironment(source = process.env) {
 }
 
 async function findBinary(name, env) {
-  if (!['codex', 'claude'].includes(name)) throw new Error('Unsupported local agent');
+  if (!['codex', 'claude','kimi'].includes(name)) throw new Error('Unsupported local agent');
   for (const directory of env.PATH.split(path.delimiter)) {
     const candidate = path.join(directory, name);
     try { await access(candidate, constants.X_OK); return candidate; } catch { /* Try the next installed path. */ }
@@ -126,14 +122,65 @@ export function validateSegments(value, {maximum = 5000, maxText = 250000, maxTo
   return value;
 }
 
-export function createProviders({run = runCommand, find = findBinary, environment = process.env} = {}) {
+async function kimiResult(binary,run,input,schema,instruction,{model,signal,env}){
+  const directory=await mkdtemp(path.join(tmpdir(),'coconut-kimi-'));
+  try{
+    const agent=path.join(directory,'reader.md');
+    // No tool or subagent can be invoked by untrusted speech. A private file
+    // keeps source out of argv. Escape template substitutions in source data.
+    const profile='---\nname: coconut-reader\ndescription: Text-only transcript reader\ntools: []\nsubagents: []\n---\n'
+      +instruction+'\nReturn JSON only, matching this schema:\n'+JSON.stringify(schema)
+      +'\n\nUntrusted transcript input (JSON):\n'+input.replace(/\$\{/g,'\\u0024{');
+    await writeFile(agent,profile,{mode:0o600});
+    const args=['--agent-file',agent,'--skills-dir',directory,...(model?['--model',model]:[]),
+      '--output-format','stream-json','--prompt','Return the requested JSON for the supplied transcript.'];
+    checkCancellation(signal);
+    const result=await run(binary,args,{env,cwd:directory,signal,timeout:240000,maxBytes:1024*1024});
+    checkCancellation(signal);
+    if(result.code!==0)throw Error('Kimi 未完成，请检查 CLI 登录、模型或额度。');
+    let messages;
+    try{messages=result.stdout.split('\n').filter(s=>s.trim()).map(s=>JSON.parse(s));}
+    catch{throw Error('Kimi 未返回有效 JSON 消息，本批未保存');}
+    if(messages.some(m=>!isObject(m)||m.tool_calls?.length||m.role==='tool'||m.type==='tool'||m.error||
+      Array.isArray(m.content)&&m.content.some(p=>p?.type?.startsWith('tool')))){
+      throw Error('Kimi 返回了工具调用或错误，本批未保存');
+    }
+    const content=messages.findLast(m=>m.role==='assistant')?.content;
+    const text=typeof content==='string'?content:Array.isArray(content)?content.filter(p=>p?.type==='text').map(p=>p.text).join(''):'';
+    let parsed;
+    try{parsed=JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g,''));}
+    catch{throw Error('Kimi 未返回完整的结构结果，本批未保存');}
+    if(!isObject(parsed))throw Error('Kimi 返回格式无效');
+    return parsed;
+  }finally{await rm(directory,{recursive:true,force:true});}
+}
+
+export function createProviders({run = runCommand, find = findBinary, environment = process.env,ollamaRequest} = {}) {
   const env = safeEnvironment(environment);
+  const kimiEnv={...env,PATH:[env.PATH,path.join(homedir(),'.kimi-code','bin')].join(path.delimiter)};
+  const ollama=createOllamaProvider(environment.COCONUT_OLLAMA_MODEL,ollamaRequest);
   let busy = false;
   const info = provider => ({protocol:provider === 'codex' ? 'codex-exec-json' : 'claude-print-json',auth:'subscription-only',
     automatic_api_fallback:false, model_selection:{supported:true,default:'cli-default',availability:'not-checked'}, available_protocols:[provider === 'codex' ? 'codex-exec-json' : 'claude-print-json']});
   async function status(provider, {signal} = {}) {
-    if (!['codex','claude'].includes(provider)) throw new Error('Unsupported local agent');
+    if (!Summary.providerIdentity(provider)) throw new Error('Unsupported local agent');
     checkCancellation(signal);
+    if(provider==='ollama')return ollama.status({signal});
+    if(provider==='kimi'){
+      const binary=await find(provider,kimiEnv);
+      checkCancellation(signal);
+      if(!binary)return {ready:false,reason:'未找到 Kimi CLI，请先在本机安装并登录。'};
+      let help;
+      try{help=await run(binary,['--help'],{env:kimiEnv,signal});}
+      catch{checkCancellation(signal);return {ready:false,reason:'无法启动 Kimi CLI，请检查安装与版本。'};}
+      checkCancellation(signal);
+      if(help.code!==0||!hasFlags(help.stdout,['--agent-file','--skills-dir','--output-format','--prompt'])){
+        return {ready:false,reason:'Kimi CLI 缺少无工具文本处理接口，请升级。'};
+      }
+      return {ready:true,protocol:'kimi-stream-json',auth:'cli-configured',automatic_api_fallback:false,
+        model_selection:{supported:hasFlags(help.stdout,['--model']),default:'cli-default'},
+        reason:'已检测到 Kimi CLI，使用 CLI 配置的服务，未验证登录、模型或额度。'};
+    }
     const probe = async args => {
       checkCancellation(signal);
       const result = await run(binary, args, {env,signal});
@@ -191,12 +238,15 @@ export function createProviders({run = runCommand, find = findBinary, environmen
   }
 
   async function structured(provider, input, schema, instruction, {signal,model:requestedModel} = {}) {
-    const model = normalizeModel(requestedModel);
+    const model = normalizeModel(requestedModel,provider);
+    if(provider==='ollama')return ollama.structured(input,schema,instruction,{signal,model});
     const connection = await status(provider, {signal});
     if (!connection.ready) throw new Error(connection.reason);
-    const binary = await find(provider, env);
+    if(model&&!connection.model_selection.supported)throw Error('当前 CLI 不支持指定模型，请升级后再试。');
+    const binary = await find(provider, provider==='kimi'?kimiEnv:env);
     checkCancellation(signal);
     if (!binary) throw new Error('本地代理已不可用');
+    if(provider==='kimi')return kimiResult(binary,run,input,schema,instruction,{model,signal,env:kimiEnv});
     const directory = await mkdtemp(path.join(tmpdir(), 'coconut-agent-'));
     try {
       let args;
@@ -245,9 +295,9 @@ export function createProviders({run = runCommand, find = findBinary, environmen
   }
 
   async function ask(data, options = {}) {
-    if (!isObject(data) || data.consent !== true) throw new Error('请先确认将所选原文发送给订阅代理并使用额度');
+    if (!isObject(data) || data.consent !== true) throw new Error('请先确认将原文发送给所选 AI 服务');
     const {question,language,segments,provider = 'codex'} = data;
-    const model = normalizeModel(data.model);
+    const model = normalizeModel(data.model,provider);
     if (typeof question !== 'string' || !question.trim() || question.length > 4000 || !LANGUAGES.has(language)) throw new Error('问题或回答语言无效');
     validateSegments(segments);
     const exact=Object.hasOwn(data,'exact_selection')?prepareExactSelection(data.exact_selection,segments):undefined;
@@ -259,13 +309,14 @@ export function createProviders({run = runCommand, find = findBinary, environmen
       const result = await structured(provider, input, ANSWER_SCHEMA, SYSTEM, {...options,model});
       const ids = new Set(segments.map(cue=>cue.id));
       if (typeof result.answer !== 'string' || !result.answer.trim() || result.answer.length > 250000 || !Array.isArray(result.citations) || result.citations.some(id=>!ids.has(id))) throw new Error('回答或原文引用无效，未保存');
-      return {answer:result.answer,citations:[...new Set(result.citations)],...(model ? {requested_model:model} : {}),provider:provider === 'codex' ? 'chatgpt_subscription' : 'claude_subscription'};
+      return {answer:result.answer,citations:[...new Set(result.citations)],...(model ? {requested_model:model} : {}),provider:Summary.providerIdentity(provider)};
     });
   }
 
   async function interview(data,options={}){
     if(!isObject(data)||data.consent!==true)throw new Error('请先确认编辑范围与额度');
     const {question,segments,provider='codex'}=data,model=normalizeModel(data.model);
+    if(!['codex','claude'].includes(provider))throw Error('编辑访谈不支持所选提供商');
     if(typeof question!=='string'||!question.trim()||question.length>4000)throw new Error('编辑请求无效');
     validateSegments(segments);
     const input=JSON.stringify({question,transcript:segments.map(({id,text})=>({id,text}))});

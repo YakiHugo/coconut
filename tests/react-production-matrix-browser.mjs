@@ -92,6 +92,10 @@ const record=async(service,key=documentA.key)=>{
  const response=await fetch(service.origin+'/api/v1/library/document?protocolVersion=1&key='+encodeURIComponent(key));assert.equal(response.status,200);return (await response.json()).record;
 };
 async function openA(page){await page.getByRole('button',{name:/^我的内容/}).click();await page.locator('.library-page li button').filter({hasText:documentA.title}).first().click();await expect(page.getByRole('heading',{name:documentA.title,exact:true})).toBeVisible();}
+async function openBuiltin(page){
+ await page.locator('.react-ai-trigger').click();
+ await page.getByRole('button',{name:'使用内置 AI',exact:true}).click();
+}
 async function saveExcerpt(page,length){
  await page.locator('[data-source-id="cue"]').evaluate((node,length)=>{
   const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT),text=walker.nextNode(),range=document.createRange();
@@ -280,7 +284,14 @@ try{
   const readinessService=await startService('provider-readiness-'+width);await readinessService.command('mode','unavailable');
   const readiness=await contextFor(readinessService,{width}),page=readiness.page,posts=[];
   page.on('request',request=>{if(request.method()==='POST')posts.push(new URL(request.url()).pathname);});
-  await openA(page);await page.locator('.react-ai-trigger').click();
+  await openA(page);
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copied=text;}}}));
+  await page.locator('.react-ai-trigger').click();
+  await page.getByRole('button',{name:'复制给 AI',exact:true}).click();
+  const {copied,libraryId}=await page.evaluate(()=>({copied:window.copied,libraryId:window.CoconutClientCapabilities.current.libraryId}));
+  assert.equal(copied.split('\n').at(-1),`coconut transcript matrix-a --port ${new URL(readinessService.origin).port} --library ${libraryId} --json`);
+  for(const privateText of [documentA.title,documentA.notes.cue,documentA.project_note,documentA.segments[0].text])assert.ok(!copied.includes(privateText));
+  await openBuiltin(page);
   const state=page.getByTestId('ai-readiness'),run=page.getByRole('button',{name:'执行本次任务',exact:true}),confirmation=page.getByRole('checkbox',{name:/我确认上述范围、提供商与模型/});
   await expect(run).toBeDisabled();await page.getByRole('button',{name:'检查本地 AI 连接',exact:true}).click();
   const unavailable=await (await page.request.get(readinessService.origin+'/api/language-tools')).json();assert.equal(unavailable.ai.codex.ready,false);
@@ -362,18 +373,21 @@ try{
  pass('Selection actions explicitly choose intent, focus the panel, retain exact evidence, return to the original source and abort an active request',{provider:'authored fake',selection:'native browser Range over authored source'});await selectionContext.context.close();contexts.delete(selectionContext.context);await selectionService.close();
  stage='React AI explicit consent, provenance, late source and transient errors';
  const aiService=await startService('ai'),ai=await contextFor(aiService);await openA(ai.page);
- await ai.page.locator('.react-ai-trigger').click();assert.equal(aiService.asks.length,0);await ai.page.getByRole('button',{name:'检查本地 AI 连接',exact:true}).click();await expect(ai.page.getByText('已连接本地服务；本次任务是否可执行，请查看提供商与执行方式状态。',{exact:true})).toBeVisible();
+ await openBuiltin(ai.page);assert.equal(aiService.asks.length,0);await ai.page.getByRole('button',{name:'检查本地 AI 连接',exact:true}).click();await expect(ai.page.getByTestId('ai-readiness')).toHaveAttribute('data-state','ready');
  const consent=ai.page.getByRole('checkbox',{name:/我确认上述范围、提供商与模型/}),submit=ai.page.getByRole('button',{name:'执行本次任务',exact:true});
  await ai.page.locator('.ai-workspace fieldset label').filter({hasText:/^问题/}).locator('textarea').fill('Explain this authored source');await expect(submit).toBeDisabled();assert.equal(aiService.asks.length,0);
  await consent.check();await ai.page.locator('.ai-workspace').getByLabel('模型',{exact:true}).fill('authored-model');await expect(consent).not.toBeChecked();await expect(submit).toBeDisabled();await consent.check();await submit.click();await expect(ai.page.getByText('回答已保存。请对照原文核对。',{exact:true})).toBeVisible();
  assert.equal(aiService.asks.length,1);assert.equal(aiService.asks[0].consent,true);assert.equal(aiService.asks[0].model,'authored-model');assert.deepEqual(aiService.asks[0].segments,[{id:'cue',text:documentA.segments[0].text}]);await saved(ai.page);
- let answer=(await record(aiService)).document.ai_answers[0];assert.equal(answer.input_snapshot.segments[0].text,documentA.segments[0].text);assert.deepEqual(answer.citations,['cue']);await ai.page.getByRole('button',{name:'查看当时发送的原文依据',exact:true}).click();await expect(ai.page.getByRole('button',{name:'查看当时发送的原文依据',exact:true}).locator('..')).toContainText(documentA.segments[0].text);
+ let answer=(await record(aiService)).document.ai_answers[0];assert.equal(answer.input_snapshot.segments[0].text,documentA.segments[0].text);assert.deepEqual(answer.citations,['cue']);await ai.page.getByRole('button',{name:'查看当时发送的原文依据',exact:true}).click();
+ await expect(ai.page.getByRole('dialog',{name:'发送时的原文依据'})).toContainText(documentA.segments[0].text);await ai.page.keyboard.press('Escape');
  await expect(ai.page.locator('.ai-workspace fieldset label').filter({hasText:/^问题/}).locator('textarea')).toHaveValue('Explain this authored source');await aiService.command('mode','hold');await ai.page.locator('.ai-workspace fieldset label').filter({hasText:/^问题/}).locator('textarea').fill('Delayed source A question');await consent.check();await submit.click();await expect.poll(()=>aiService.asks.length).toBe(2);
  const cancelledFetch=ai.page.waitForEvent('requestfailed',request=>request.url().endsWith('/api/ask'));
  await ai.page.getByRole('button',{name:/^我的内容/}).click();await ai.page.locator('.library-page li button').filter({hasText:documentB.title}).first().click();await expect(ai.page.getByRole('heading',{name:documentB.title,exact:true})).toBeVisible();
- await cancelledFetch;await aiService.command('release');await ai.page.locator('.react-ai-trigger').click();await expect(ai.page.getByText('0 条记录',{exact:true})).toBeVisible();assert.equal((await record(aiService,documentB.key)).document.ai_answers?.length||0,0);assert.equal((await record(aiService)).document.ai_answers.length,1);
- await aiService.command('mode','error');await ai.page.getByRole('button',{name:'检查本地 AI 连接',exact:true}).click();await expect(ai.page.getByText('已连接本地服务；本次任务是否可执行，请查看提供商与执行方式状态。',{exact:true})).toBeVisible();await ai.page.locator('.ai-workspace fieldset label').filter({hasText:/^问题/}).locator('textarea').fill('Error details fixture');await consent.check();await submit.click();await expect(ai.page.getByRole('button',{name:'查看本次本机错误详情',exact:true})).toBeVisible();await expect(ai.page.getByText(/AUTHORED_LOCAL_DETAIL/)).toHaveCount(0);await ai.page.getByRole('button',{name:'查看本次本机错误详情',exact:true}).click();await expect(ai.page.getByText(/AUTHORED_LOCAL_DETAIL/)).toBeVisible();assert.ok(!JSON.stringify(await backup(ai.page)).includes('AUTHORED_LOCAL_DETAIL'));await shot(ai.page,'ai-error-details',1360);await shot(ai.page,'ai-error-details',390);
- await ai.page.locator('.react-ai-trigger').click();await ai.page.locator('.react-ai-trigger').click();await expect(ai.page.getByRole('button',{name:'查看本次本机错误详情',exact:true})).toHaveCount(0);
+ await cancelledFetch;await aiService.command('release');await openBuiltin(ai.page);
+ await ai.page.getByRole('button',{name:/^阅读记录/}).click();await expect(ai.page.getByText('暂无记录',{exact:true})).toBeVisible();await ai.page.getByRole('button',{name:'本次任务',exact:true}).click();
+ assert.equal((await record(aiService,documentB.key)).document.ai_answers?.length||0,0);assert.equal((await record(aiService)).document.ai_answers.length,1);
+ await aiService.command('mode','error');await ai.page.getByRole('button',{name:'检查本地 AI 连接',exact:true}).click();await expect(ai.page.getByTestId('ai-readiness')).toHaveAttribute('data-state','ready');await ai.page.locator('.ai-workspace fieldset label').filter({hasText:/^问题/}).locator('textarea').fill('Error details fixture');await consent.check();await submit.click();await expect(ai.page.getByRole('button',{name:'查看本次本机错误详情',exact:true})).toBeVisible();await expect(ai.page.getByText(/AUTHORED_LOCAL_DETAIL/)).toHaveCount(0);await ai.page.getByRole('button',{name:'查看本次本机错误详情',exact:true}).click();await expect(ai.page.getByText(/AUTHORED_LOCAL_DETAIL/)).toBeVisible();assert.ok(!JSON.stringify(await backup(ai.page)).includes('AUTHORED_LOCAL_DETAIL'));await shot(ai.page,'ai-error-details',1360);await shot(ai.page,'ai-error-details',390);
+ await ai.page.locator('.react-ai-trigger').click();await openBuiltin(ai.page);await expect(ai.page.getByRole('button',{name:'查看本次本机错误详情',exact:true})).toHaveCount(0);
  pass('React AI uses consent-bound fake provider, preserves citations, rejects late source results and keeps diagnostics transient');
  await ai.context.close();contexts.delete(ai.context);await aiService.close();
 

@@ -303,7 +303,7 @@
   for(const language of ["en","zh","ja","ko","fr","de","es"]) {
    const item=value[language];
    if(item && typeof item.text==="string" && item.text.length<=12000 && typeof item.source_text==="string" && (item.provider==='user'||item.source_text.length<=4000||unicodeLength(item.source_text,4000)<=4000) && typeof item.provider==="string"){
-    output[language]={...(typeof item.requested_model==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(item.requested_model)?{requested_model:item.requested_model}:{}),text:item.text,source_text:item.source_text,provider:item.provider.slice(0,100),source_language:typeof item.source_language==="string"?item.source_language:"",...(typeof item.context_id==="string"&&/^[a-f0-9-]{36}$/.test(item.context_id)?{context_id:item.context_id}:{})};
+    output[language]={...Summaries.storedModel(item.requested_model,item.provider),text:item.text,source_text:item.source_text,provider:item.provider.slice(0,100),source_language:typeof item.source_language==="string"?item.source_language:"",...(typeof item.context_id==="string"&&/^[a-f0-9-]{36}$/.test(item.context_id)?{context_id:item.context_id}:{})};
     if(typeof item.document_language==='string'&&item.document_language.length<=100)output[language].document_language=item.document_language;
     if(item.context_version===2){
      Object.assign(output[language],{context_version:2,target_language:language});
@@ -408,7 +408,7 @@
    if(t.source_text!==s.text)return false;
    if(seen.has(t))continue;seen.add(t);
    if(Object.hasOwn(t,'document_language')&&t.document_language!==(doc.language||''))return false;
-   if(!t.context_id){if(t.provider?.endsWith('_subscription_translation'))return false;continue;}
+   if(!t.context_id){if(Summaries.needsTranslationContext(t.provider))return false;continue;}
    const snapshot=doc.translation_contexts?.[t.context_id];
    if(!Array.isArray(snapshot)||!snapshot.some(c=>c.id===s.id)||!sameCueSnapshot(doc,snapshot,false))return false;
    if(t.context_version===2&&!Array.isArray(t.glossary_snapshot))return false;
@@ -968,7 +968,7 @@
    // Stored direct evidence is validated, not advertised as a complete translation history.
    if(item.manual_review){
     if(item.manual_review.invalid||item.manual_review.document_language!==sourceSnapshot.source.language||item.manual_review.text!==item.text||!item.manual_review.cues.some(c=>c.id===sourceCue.id&&c.text===sourceCue.text&&c.start===sourceCue.start&&c.end===sourceCue.end&&c.speaker===sourceCue.speaker))exactError();
-   }else if(item.source_text!==sourceCue.text||Object.hasOwn(item,'document_language')&&item.document_language!==sourceSnapshot.source.language||!item.context_id&&item.provider.endsWith('_subscription_translation'))exactError();
+   }else if(item.source_text!==sourceCue.text||Object.hasOwn(item,'document_language')&&item.document_language!==sourceSnapshot.source.language||!item.context_id&&Summaries.needsTranslationContext(item.provider))exactError();
    let context=null;
    if(entry.context!==null){
     if(!item.context_id)exactError();
@@ -1283,7 +1283,7 @@
  function cleanAnswer(answer) {
   const input=cleanAnswerInput(answer.input_snapshot),process=answer.summary_process;
   return {
-   ...(typeof answer.requested_model==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(answer.requested_model)?{requested_model:answer.requested_model}:{}),
+   ...Summaries.storedModel(answer.requested_model,answer.provider),
    question:answer.question.slice(0,4000),answer:answer.answer.slice(0,100000),
    // References are historical data too. Missing current cues must stay visible
    // as unavailable references, never be silently erased or retargeted.
@@ -1310,7 +1310,7 @@
  function summaryMarkdown(doc, answer=latestSummary(doc)) {
   if(!answer)throw new Error("这篇还没有保存的摘要");
   return aiReadingMarkdown({...doc,ai_answers:[answer]}).replace(" · 本地 AI 记录", " · 播客摘要") +
-   (answer.summary_process?.batches>1?"\n生成方式："+answer.summary_process.batches+" 批原文笔记完成后再汇总；所列引用来自被汇总结果引用的批次依据，不能保证每句话均有独立证据。\n":"") + "\n摘要覆盖状态：" + ({current:"覆盖当前整篇原文，仍需核对模型判断",stale:"整篇原文已经变化，旧摘要可能过期",unknown:"缺少完整依据，无法确认摘要覆盖范围"}[summaryFreshness(answer,doc)]) + "\n";
+   (answer.summary_process?.batches>1?"\n生成方式："+answer.summary_process.batches+" 批原文笔记完成后再汇总；所列引用来自被汇总结果引用的批次依据，不能保证每句话均有独立证据。\n":"") + "\n摘要覆盖状态：" + ({current:answer.provider==='external_agent'?"提交时的原文版本仍一致，助手实际阅读范围未知":"覆盖当前整篇原文，仍需核对模型判断",stale:"整篇原文已经变化，旧摘要可能过期",unknown:"缺少完整依据，无法确认摘要覆盖范围"}[summaryFreshness(answer,doc)]) + "\n";
  }
  function aiReadingMarkdown(doc) {
   const line=value=>markdownText(value).replace(/[\r\n]+/g," ");
@@ -1319,8 +1319,11 @@
   const origin=podcastOrigin(doc);if(origin)lines.push("[播客原站]("+origin+")","时间戳需在原声中手动定位；没有伪造平台时间跳转链接。", "");
   for(const [index,answer] of (doc.ai_answers||[]).entries()){
    const freshness=answer.purpose==="summary"?summaryFreshness(answer,doc):answerFreshness(answer,doc), input=cleanAnswerInput(answer.input_snapshot);
-   lines.push("## 回答 "+(index+1),"","提供商："+line(answer.provider||"unknown")+(answer.requested_model?" · 请求模型："+line(answer.requested_model):""),"",
-    "依据状态："+({current:"完整发送原文仍与当前稿一致（不代表回答正确）",stale:"发送原文或整篇范围已变化，回答依据可能过期",unknown:"缺少完整发送原文，无法确认依据是否仍有效"}[freshness]),"",
+   const external=answer.provider==='external_agent';
+   const status=external?{current:"提交时的原文仍与当前稿一致",stale:"原文已变化，回答依据可能过期",unknown:"无法确认提交时的原文版本"}
+    :{current:"完整发送原文仍与当前稿一致（不代表回答正确）",stale:"发送原文或整篇范围已变化，回答依据可能过期",unknown:"缺少完整发送原文，无法确认依据是否仍有效"};
+   lines.push("## 回答 "+(index+1),"","提供商："+line(external?Summaries.providerLabel(answer.provider):answer.provider||"unknown")+(answer.requested_model?" · 请求模型："+line(answer.requested_model):""),"",
+    "依据状态："+status[freshness],"",
     "问题：","",quote(answer.question),"","回答：","",quote(answer.answer),"","引用：","");
    const cited=[...new Set(answer.citations||[])];
    if(!cited.length)lines.push("未提供片段引用，请回听核对。","");
@@ -1329,10 +1332,10 @@
     const label=segment?time(segment.start):"原片段已移除";
     lines.push("- "+line(id)+" · "+(url?"["+label+"]("+url+")":label));
    }
-   lines.push("","### 本次实际发送的原文","");
+   lines.push("",external?"### 提交时的原文":"### 本次实际发送的原文","");
    if(!input){lines.push("旧记录没有完整发送原文；不能用当前稿替代历史依据。","");continue;}
    if(input.scope){const scope=input.scope;lines.push("范围：问这一段"+(scope.expanded?"（明确加入前后相邻段落）":"（仅所选段落）"),"来源："+line(scope.source_title),"来源地址："+line(scope.source_url||"未提供"),"原文语言："+line(scope.source_language||"未标注"),"所选工具："+line(scope.provider)+" · 回答语言："+line(scope.answer_language),"原段落片段："+scope.passage_ids.map(line).join("、"),"");}
-   lines.push(input.segments.length+" 个片段；包括模型读到但未引用的内容。","");
+   lines.push(input.segments.length+(external?" 个片段。外部助手实际阅读范围未知。":" 个片段；包括模型读到但未引用的内容。"),"");
    for(const [position,segment] of input.segments.entries()){const cue=input.scope?.cues[position];lines.push("片段 "+line(segment.id)+(cue?" · 请求时 "+time(cue.start)+"–"+time(cue.end)+" · "+cue.start+"–"+cue.end+" 秒"+(cue.speaker?" · "+line(cue.speaker):""):""),"",quote(segment.text),"");}
   }
   lines.push("完整编辑和恢复请保留 Coconut JSON 备份；本文件不包含媒体或订阅凭据。","");

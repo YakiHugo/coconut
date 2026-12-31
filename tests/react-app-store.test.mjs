@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
+import {createLibraryIndex, defaultLibraryFilters} from '../frontend/app/library-index.ts';
 const result=await build({entryPoints:['frontend/app/store.ts'],bundle:true,format:'esm',write:false,platform:'node'});
 const {createAppStore}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 function setup(){const doc={key:'one',title:'Original',segments:[{id:'a',start:0,end:1,text:'text'}],notes:{},unknown_future_field:{kept:true}};let reject=false,blocked=false,listener=()=>{},resolve;const tickets=[];
@@ -11,6 +12,46 @@ test('addition preserves full validated data and registers exact store identity'
 const {createRequire}=await import('node:module');const require=createRequire(import.meta.url),core=require('../reader/core.js'),library=require('../reader/library-store.js');
 function durable(initial=[]){const values=new Map([['coconut-reader-v1',JSON.stringify({documents:initial})]]),storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)};const adapter=library.createLegacyAdapter({getStorage:()=>storage,validate:core.validate});const loaded=adapter.load();const store=createAppStore({documents:loaded.documents,active:loaded.active,validate:core.validate,project:require('../reader/canonical-library.js').project,planBackup:core.planLibraryBackup,createPipeline:getDocuments=>library.create({adapter,getDocuments,delay:0})});return {store,values};}
 const fixture=(key,title,text='Original text')=>({...core.validate({title,language:'en',segments:[{id:'cue',start:0,end:3,text}],notes:{cue:'Important annotation'}}),key});
+test('shelf groups permanent episode links by show while keeping distinct feeds and channels separate',()=>{
+ const episode=(key,feed,show)=>({...fixture(key,'城市地图 第'+key+'期'),podcast_source:{feed_url:feed,episode_id:key},
+  transcription_context:{source_url:feed,show,publisher:'编辑部'}});
+ const one=episode('1','https://www.xiaoyuzhoufm.com/episode/'+'1'.repeat(24),'夜航');
+ const two=episode('2','https://www.xiaoyuzhoufm.com/episode/'+'2'.repeat(24),'夜航');
+ const other=episode('3','https://www.xiaoyuzhoufm.com/episode/'+'3'.repeat(24),'早班车');
+ const rss=episode('4','https://publisher.example/feed?channel=1','夜航');
+ const distinct=episode('5','https://publisher.example/feed?channel=2','夜航');
+ const video=(key,platform)=>({...fixture(key,'城市地图 第'+key+'期'),transcription_context:{platform,publisher:'编辑部'}});
+ const docs=[one,two,other,rss,distinct,video('6','youtube'),video('7','bilibili'),video('8','youtube'),
+  fixture('9','地图册 EP.9'),fixture('10','地图册 第十集'),fixture('11','Deep 1'),fixture('12','Deep 2')];
+ const {groups}=createLibraryIndex(docs,core).view(defaultLibraryFilters);
+ const groupOf=key=>groups.find(group=>group.documents.some(doc=>doc.key===key)).documents.map(doc=>doc.key);
+ assert.deepEqual(groupOf('1'),['2','1']);
+ assert.deepEqual(groupOf('6'),['8','6']);
+ assert.deepEqual(groupOf('9'),['10','9']);
+ assert.deepEqual(groupOf('3'),['12','11','7','5','4','3']);
+});
+
+test('shelf intersects search identities with filters before pagination and preserves counts for alternatives',()=>{
+ const transcript=fixture('one','远行 第10集'),summary=fixture('two','远行 第2集');
+ transcript.notes={cue:'\u0085',orphan:'missing cue'};
+ summary.ai_answers=[{purpose:'summary',question:'摘要',answer:'市集',citations:['cue']}];
+ const audio={key:'audio',...core.validate({project_kind:'audio_only',title:'远行 第1集',segments:[],media_duration:180,
+  podcast_source:{kind:'direct_media',media_url:'https://publisher.example/authored.mp3',media_kind:'audio'},project_note:'听到这里'})};
+ const docs=Object.freeze([transcript,summary,audio,fixture('hidden','另一篇')]);
+ const matches=core.createLibrarySearch({getDocuments:()=>docs}).request('远行').docs;
+ const shelf=createLibraryIndex(docs,core);
+ const page=shelf.view({...defaultLibraryFilters,sort:'title'},matches,1);
+ assert.equal(page.count,3);
+ assert.equal(page.groups[0].count,2);
+ assert.deepEqual(page.groups.flatMap(group=>group.documents),[summary]);
+ const view=shelf.view({...defaultLibraryFilters,source:'text',status:'notes'},matches);
+ assert.equal(view.groups[0].label,'远行');
+ assert.equal(view.groups[0].documents[0],summary);
+ assert.equal(view.statuses.find(choice=>choice.value==='unsummarized').count,1);
+ assert.equal(view.sources.find(choice=>choice.value==='media').count,1);
+ assert.equal(shelf.view(defaultLibraryFilters,[{...summary}]).count,0,'a result for another revision cannot open this document');
+ assert.equal(shelf.view({...defaultLibraryFilters,group:'none',sort:'duration'},matches).groups[0].documents[0],audio);
+});
 test('real pipeline restore retains original, deduplicates identical documents and separates conflicting keys',async()=>{const original=fixture('same','Original'),s=durable([original]);const backup={format:'coconut-library',version:1,documents:[fixture('same','Different'),fixture('dupe','Original')],active:'same'};assert.equal(await s.store.restoreBackup(backup,s.store.getSnapshot().revision),true);const docs=s.store.getSnapshot().documents;assert.equal(docs.length,2);assert.equal(docs[0].title,'Original');assert.equal(docs[0].notes.cue,'Important annotation');assert.equal(docs[1].key,'same-restored-1');const saved=JSON.parse(s.values.get('coconut-reader-v1'));assert.equal(saved.documents.length,2);assert.equal(saved.documents[1].notes.cue,'Important annotation');});
 test('restore rejects a changed view and an invalid later record without partial import',async()=>{const s=durable([fixture('first','Retain')]);const revision=s.store.getSnapshot().revision;s.store.navigate('library');await assert.rejects(s.store.restoreBackup({format:'coconut-library',version:1,documents:[fixture('new','New')]},revision),/变化/);const valid=fixture('valid','Valid');await assert.rejects(s.store.restoreBackup({format:'coconut-library',version:1,documents:[valid,{key:'bad',segments:'bad'}]},s.store.getSnapshot().revision));assert.equal(s.store.getSnapshot().documents.length,1);assert.equal(JSON.parse(s.values.get('coconut-reader-v1')).documents.length,1);});
 test('external legacy write conflicts instead of overwriting another window, keeping local rescue content',async()=>{const s=durable([fixture('one','Base')]);s.values.set('coconut-reader-v1',JSON.stringify({documents:[fixture('one','Other window')]}));const doc=s.store.getDocument('one');const accepted=await s.store.commitDocument({...doc,title:'Local edit'},{key:'one',revision:0});assert.equal(accepted,false);assert.equal(s.store.getDocument('one').title,'Local edit');assert.equal(s.store.getSnapshot().save.status,'conflict');assert.equal(JSON.parse(s.values.get('coconut-reader-v1')).documents[0].title,'Other window');assert.equal(await s.store.commitDocument({...doc,title:'Do not replay'},{key:'one',revision:1}),false);});

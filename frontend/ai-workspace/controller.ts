@@ -24,7 +24,7 @@ export function createAiController(d:AiDependencies) {
  let unsavedContent=false,glossarySaving=false,pendingGlossary:Domain|null=null;
  let live:Domain|null=null, pendingWrite=false, languageStatus:Domain|null=null;const glossaryDrafts=new Map<string,string>();
  let doc:Domain|null=null, sourceRevision='', selection:AiSelection|null=null, revision=0, capability:Domain|null=null;
- let state:AiSnapshot={documentKey:null,revision:'',title:'',purpose:'question',provider:'codex',model:'',target:'zh',source:'en',question:'',execution:'foreground',consent:false,scopeNotice:'请先打开原文。',selection:null,busy:false,connected:false,readiness:{status:'not_checked',ready:false,reason:'请先检查本地 AI 连接。'},message:'尚未检查本地 AI 连接。',localErrorAvailable:false,localError:null,tasks:[],answers:[],review:null,reviewQueue:[],resumeKey:null,translationEngine:'subscription',offlineAvailable:false,allowDownload:false,glossary:'',glossaryDirty:false,hasDirtyDrafts:false,unsavedContent:false,recoveries:[]};
+ let state:AiSnapshot={providers:summary.providers,documentKey:null,revision:'',title:'',purpose:'question',provider:'codex',model:'',target:'zh',source:'en',question:'',execution:'foreground',consent:false,scopeNotice:'请先打开原文。',selection:null,busy:false,connected:false,readiness:{status:'not_checked',ready:false,reason:'请先检查本地 AI 连接。'},message:'',localErrorAvailable:false,localError:null,tasks:[],answers:[],review:null,reviewQueue:[],resumeKey:null,translationEngine:'subscription',offlineAvailable:false,allowDownload:false,glossary:'',glossaryDirty:false,hasDirtyDrafts:false,unsavedContent:false,recoveries:[]};
  const answerCache=new WeakMap<object,{source:string;value:{freshness:string;citations:Array<{id:string;available:boolean}>}}>();
  const planCache=new WeakMap<object,number>();let historySource:unknown=null,historyLength=-1,historyView:AiSnapshot['answers']=[];
  function requestCount(e:Domain){let count=planCache.get(e);if(count===undefined){count=summary.plan({segments:e.payload.segments}).requests;planCache.set(e,count!);}return count!;}
@@ -73,26 +73,47 @@ export function createAiController(d:AiDependencies) {
  if(!state.connected)return {status:'not_checked',ready:false,reason:'请检查本地 AI 连接，确认当前服务与提供商状态。'};
  if(!d.access.allows('aiActions'))return unavailable('当前连接未授权 AI 操作；请检查连接。');
  if(choice.purpose==='translation'&&choice.translationEngine==='offline'){
-  if(!state.offlineAvailable)return unavailable('当前服务未启用离线翻译。可选择订阅上下文翻译，或连接已配置的本地语言服务。');
+  if(!state.offlineAvailable)return unavailable('当前服务未启用离线翻译。可选择 AI 上下文翻译，或连接已配置的本地语言服务。');
   if(choice.source===choice.target)return unavailable('原文与目标语言相同，请选择不同的目标语言。');
   return {status:'ready',ready:true,reason:'本机离线翻译服务可用；模型是否已安装将在执行时检查，不会自动允许下载。'};
  }
- const provider=languageStatus?.ai?.[choice.provider],name=choice.provider==='codex'?'Codex CLI':'Claude CLI';
- if(!provider||typeof provider.ready!=='boolean')return {status:'not_checked',ready:false,reason:`尚未确认 ${name} 的订阅连接，请重新检查本地 AI 连接。`};
- if(!provider.ready)return unavailable(typeof provider.reason==='string'&&provider.reason?provider.reason:`${name} 尚未就绪。请检查官方 CLI 的安装、版本与订阅登录，然后重新检查连接。`);
+ const provider=languageStatus?.ai?.[choice.provider],name=summary.providerLabel(choice.provider);
+ if(!provider||typeof provider.ready!=='boolean')return {status:'not_checked',ready:false,reason:`尚未确认 ${name} 的连接，请重新检查本地 AI 连接。`};
+ if(!provider.ready)return unavailable(typeof provider.reason==='string'&&provider.reason?provider.reason:`${name} 尚未就绪，请检查安装与配置。`);
+ if(choice.provider==='ollama'&&(!choice.model||choice.model!==provider.model_selection?.default))return unavailable('本机 Ollama 模型已变化。请恢复原模型，或重新选择 Ollama 并确认新任务。');
  if(choice.model&&provider.model_selection?.supported!==true)return unavailable('此服务未声明支持指定模型。请清空模型使用 CLI 默认模型，或连接支持指定模型的服务。');
  if(choice.purpose==='summary'&&choice.execution==='background'){
   if(!d.access.allows('backgroundTasks'))return unavailable('当前连接未授权后台任务；可选择保持此页打开执行。');
   if(capability?.protocolVersion!==1||!capability.enabled||capability.executor?.type!=='local-node'||capability.executor?.online!==true||!capability.supportedTaskKinds?.includes('summary')||capability.execution?.disconnect!=='continue'||capability.execution?.restart!=='interrupt_without_retry'||capability.execution?.cancel!=='request_then_settle'||!capability.providers?.[choice.provider]?.supported)return unavailable('本机后台执行器未就绪或不支持当前提供商。可选择保持此页打开执行，或检查本机后台任务服务。');
   if(choice.model&&capability.providers[choice.provider].model_selection?.supported!==true)return unavailable('后台执行器未声明支持指定模型。请清空模型使用 CLI 默认模型，或选择前台执行。');
  }
- return {status:'ready',ready:true,reason:`${name} 已检测到订阅连接；未验证指定模型、可用额度或账单。发送前仍需确认，可能使用已启用的额外付费额度。`};
+ if(choice.provider==='ollama')return {status:'ready',ready:true,reason:'已检测到本机模型，尚未运行推理。'};
+ if(choice.provider==='kimi')return {status:'ready',ready:true,reason:'已检测到 Kimi CLI，未验证登录、模型或额度。'};
+ return {status:'ready',ready:true,reason:`${name} 已检测到订阅连接，未验证指定模型、可用额度或账单。`};
  }
  function retryReadiness(e:Domain){return taskReadiness({...state,purpose:'summary',execution:'background',provider:e.payload.provider,model:e.payload.model||''});}
- function emit(){if(closed)return;if(state.resumeKey){const e=entries.find(e=>e.key===state.resumeKey);if(!e?.task||resumeSignature(e)!==resumeReviewIdentity)invalidate();}let notice='请先打开原文。';if(doc){try{if(state.resumeKey){const e=entries.find(e=>e.key===state.resumeKey);notice=`原任务 ${e?.task?.taskId}；原执行 ${e?.task?.attemptId}；已保存 ${e?.task?.resume?.completedBatches||0} 批，剩余 ${e?.task?.resume?.remainingRequests||0} 次。未知结果的上次请求可能已消耗额度，续跑不会自动发生。`;}else if(state.purpose==='summary'){const p=summary.plan(doc),saved=state.execution==='foreground'?summary.clean(doc.summary_job):null;
- const job=saved&&summary.current(saved,doc)&&saved.provider===state.provider&&(saved.model||'')===state.model?saved:null;
- notice=summary.notice(p,job,!unsavedContent);
- if(!state.busy&&job?.status==='interrupted')notice+=' 上次请求可能已消耗额度，重试会再次使用额度。';}else if(state.purpose==='translation'&&state.translationEngine==='offline')notice=`本机离线翻译 ${selection?.segments.length||0} 段，不发送给订阅提供商。${state.allowDownload?'允许下载所需模型；下载可能连接模型供应方。':'不允许下载模型，缺少模型时停止。'}粗稿不能保证上下文一致。`;else notice=`发送 ${selection?.segments.length||0} 段已显示原文${state.purpose==='translation'?'及所选范围内上下文与匹配术语':''}给 ${state.provider}，模型 ${state.model||'CLI 默认'}。不发送媒体与阅读笔记；使用订阅额度，可能消耗已启用的额外付费额度。`;}catch(error){notice=(error as Error).message;}}
+ function scopeNotice(){
+  if(!doc)return '请先打开原文。';
+  const local=state.provider==='ollama',usage=summary.usage(state.provider);
+  if(state.resumeKey){
+   const task=entries.find(e=>e.key===state.resumeKey)?.task;
+   return `原任务 ${task.taskId}；原执行 ${task.attemptId}；已保存 ${task.resume.completedBatches} 批，剩余 ${task.resume.remainingRequests} 次。发送剩余原文及汇总所需的分批笔记与引用。${usage}${local?'':'上次请求可能已消耗额度。'}`;
+  }
+  if(state.purpose==='summary'){
+   const plan=summary.plan(doc),saved=state.execution==='foreground'?summary.clean(doc.summary_job):null;
+   const job=saved&&summary.current(saved,doc)&&saved.provider===state.provider&&(saved.model||'')===state.model?saved:null;
+   const notice=summary.notice(plan,job,!unsavedContent,state.provider);
+   return !local&&!state.busy&&job?.status==='interrupted'?notice+' 上次请求可能已消耗额度。':notice;
+  }
+  const count=selection?.segments.length||0;
+  if(!count)return '请回到精读稿选择原文，或将任务切换为「整篇摘要」。';
+  if(state.purpose==='translation'&&state.translationEngine==='offline')return `本机离线翻译 ${count} 段。${state.allowDownload?'允许下载所需模型，下载可能连接模型供应方。':'不允许下载模型，缺少模型时停止。'}粗稿不能保证上下文一致。`;
+  const scope=selection?.exactText?'选文所在的':count===doc.segments.length?'全文':'所选';
+  return `发送${scope} ${count} 段原文${state.purpose==='translation'?'及上下文、匹配术语和相关译文':''}给 ${summary.providerLabel(state.provider)}${state.model?' · '+state.model:local?'':' · CLI 默认'}。不发送媒体与阅读笔记。${usage}`;
+ }
+ function emit(){if(closed)return;if(state.resumeKey){const e=entries.find(e=>e.key===state.resumeKey);if(!e?.task||resumeSignature(e)!==resumeReviewIdentity)invalidate();}
+ let notice:string;
+ try{notice=scopeNotice();}catch(error){notice=(error as Error).message;}
  state={...state,readiness:taskReadiness(),unsavedContent,recoveries:recoveries.map(r=>({id:r.id,title:r.document.title||r.document.key,canRetry:r.owner===doc&&r.authority===live&&r.revision===d.getRevision(r.document.key)})),hasDirtyDrafts:recoveries.length>0||unsavedContent||drafts.size>0||glossaryDrafts.size>0||!!state.review&&state.review.text!==state.review.baseline,revision:String(++revision),documentKey:doc?.key||null,title:doc?.title||'',selection:selection?clone(selection):null,scopeNotice:notice,answers:history(),reviewQueue:doc?.segments?.length?(()=>{const queue=new Map<number,Domain>(core.translationReviewQueue(doc,state.target,true).entries.map((e:Domain)=>[e.position,e]));return doc!.segments.map((cue:SourceCue,position:number)=>({id:cue.id,text:cue.text,status:queue.get(position)?.status||'current',reason:queue.get(position)?.reason||'没有待核对提示，仍可修正译文'}));})():[],tasks:entries.filter(entryBound).map(e=>({key:e.key,binding:d.access.identity(),generation:d.access.generation,title:e.title||e.payload.document.key,...(e.task?taskIdentity(e.task):{}),provider:e.payload.provider,model:e.payload.model||'',status:e.task?.status||'提交结果待确认',accepted:accepted(e),canAccept:receivable(e),canResume:entryOwner(e)===doc&&resumable(e),canCancel:!e.task||!terminal.has(e.task.status)||!!(e.resumeIntent&&!e.resumeIntent.receipt),canRetry:!!e.missing&&!e.task&&!e.cancelRequested&&sourceMatches(e,entryOwner(e))&&retryReadiness(e).ready,retryUnavailableReason:e.missing&&!e.task&&!e.cancelRequested&&!retryReadiness(e).ready?retryReadiness(e).reason:undefined,requestCount:requestCount(e),archived:!!e.task?.archivedAt,canArchive:!!e.task&&!e.task.archivedAt&&(['succeeded','failed'].includes(e.task.status)||(e.task.status==='cancelled'&&e.task.cancellation?.executionSettled===true)),unknown:!e.task||!!(e.resumeIntent&&!e.resumeIntent.receipt)})).concat(externalTasks.filter(t=>!entries.some(e=>e.task?.taskId===t.taskId)).map(t=>({key:'external:'+t.taskId,binding:d.access.identity(),generation:d.access.generation,title:t.document?.key||'独立任务',...taskIdentity(t),provider:t.provider,model:t.model||'',status:t.status,accepted:false,canAccept:false,canResume:false,canCancel:['queued','running','cancel_requested'].includes(t.status),canRetry:false,retryUnavailableReason:undefined,requestCount:0,unknown:false,archived:!!t.archivedAt,canArchive:!t.archivedAt&&(['succeeded','failed'].includes(t.status)||(t.status==='cancelled'&&t.cancellation?.executionSettled===true))}))) };listeners.forEach(fn=>fn());}
  function error(value:unknown){state.message=value instanceof Error?value.message:'操作未完成，请重试查询。';const details=(value as Domain)?.localProviderDetails;localDetails=details?[details.upstreamCode,details.message].filter(v=>typeof v==='string').join('：').slice(0,300):null;state.localErrorAvailable=!!localDetails;state.localError=null;emit();}
  function clearError(){localDetails=null;state.localError=null;state.localErrorAvailable=false;}
@@ -141,9 +162,42 @@ export function createAiController(d:AiDependencies) {
  if(input.exactText!==undefined){if(input.scope?.kind!=='exact_source_selection')throw Error('精确选文依据缺失，请重新选择。');if(input.exactText.length>100000)throw Error('精确选文超过 100,000 字符，请缩小范围；尚未发送请求。');
   if(languageStatus?.ask_exact_selection===1)exact={version:1,cue_ids:input.segments.map((cue:SourceCue)=>cue.id),from:input.scope.from,to:input.scope.to,separators:input.scope.separators,text:input.exactText};
   else{question+='\n\n所选原文：\n'+input.exactText+'\n【所选原文结束】';if(question.length>4000)throw Error('当前服务不支持较长的精确选文，请更新服务后重新检查 AI 连接；尚未发送请求。');}}
- const snapshot={version:1,segments:input.segments.map(({id,text})=>({id,text})),...(input.scope?{scope:{kind:'passage',passage_ids:input.segments.map(c=>c.id),expanded:false,source_title:o.doc.title||'',source_url:o.doc.source_url||'',source_language:o.doc.language||'',cues:input.segments.map(({id,start,end,speaker})=>({id,start,end,speaker:speaker??null})),...(input.scope.kind==='exact_source_selection'?{exact_selection:{version:1,from:input.scope.from,to:input.scope.to,separators:input.scope.separators,text:input.exactText}}:input.scope),provider:state.provider,answer_language:state.target}}:{})};if(input.scope&&core.answerFreshness({input_snapshot:snapshot},o.doc)!=='current')throw Error('所选范围或精确原文依据无效，请重新选择。');const limit=core.answerInputLimitReason(snapshot);if(limit)throw Error(limit);const payload={question,language:state.target,provider:state.provider,...(state.model?{model:state.model}:{}),segments:snapshot.segments,...(exact?{exact_selection:exact}:{}),consent:true};if(JSON.stringify(payload).length>250000)throw Error('本次请求过大，请缩小范围。');await admission(o);const answer=await d.request('ask',payload,o.abort.signal);if(!isCurrent(o)||o.stop)return;if(typeof answer.answer!=='string'||!answer.answer.trim()||!Array.isArray(answer.citations)||!answer.citations.length||answer.citations.some((id:string)=>!snapshot.segments.some(c=>c.id===id)))throw Error('回答或引用无效，未保存。');o.doc.ai_answers||=[];o.doc.ai_answers.push({answer:answer.answer,citations:[...new Set(answer.citations)],question,purpose:'question',input_snapshot:snapshot,provider:answer.provider||payload.provider,...(payload.model?{requested_model:payload.model}:{})});await persist(o.doc);state.message='回答已保存。请对照原文核对。';}
+ const snapshot={version:1,segments:input.segments.map(({id,text})=>({id,text})),...(input.scope?{scope:{kind:'passage',passage_ids:input.segments.map(c=>c.id),expanded:false,source_title:o.doc.title||'',source_url:o.doc.source_url||'',source_language:o.doc.language||'',cues:input.segments.map(({id,start,end,speaker})=>({id,start,end,speaker:speaker??null})),...(input.scope.kind==='exact_source_selection'?{exact_selection:{version:1,from:input.scope.from,to:input.scope.to,separators:input.scope.separators,text:input.exactText}}:input.scope),provider:state.provider,answer_language:state.target}}:{})};
+ if(input.scope&&core.answerFreshness({input_snapshot:snapshot},o.doc)!=='current')throw Error('所选范围或精确原文依据无效，请重新选择。');
+ const limit=core.answerInputLimitReason(snapshot);if(limit)throw Error(limit);
+ const payload={question,language:state.target,provider:state.provider,...(state.model?{model:state.model}:{}),segments:snapshot.segments,...(exact?{exact_selection:exact}:{}),consent:true};
+ if(JSON.stringify(payload).length>250000)throw Error('本次请求过大，请缩小范围。');
+ await admission(o);
+ const answer=await d.request('ask',payload,o.abort.signal);
+ if(!isCurrent(o)||o.stop)return;
+ if(!summary.matchesProvider(answer,payload.provider,payload.model))throw Error('回答的提供商或模型与请求不符，未保存。');
+ if(typeof answer.answer!=='string'||!answer.answer.trim()||!Array.isArray(answer.citations)||!answer.citations.length||answer.citations.some((id:string)=>!snapshot.segments.some(c=>c.id===id)))throw Error('回答或引用无效，未保存。');
+ o.doc.ai_answers||=[];
+ o.doc.ai_answers.push({answer:answer.answer,citations:[...new Set(answer.citations)],question,purpose:'question',input_snapshot:snapshot,provider:summary.providerIdentity(payload.provider),...(payload.model?{requested_model:payload.model}:{})});
+ await persist(o.doc);state.message='回答已保存。请对照原文核对。';
+ }
  async function runSummary(o:Domain){const plan=summary.plan(o.doc),existing=summary.clean(o.doc.summary_job);const job=existing&&summary.current(existing,o.doc)&&existing.provider===state.provider&&(existing.model||'')===state.model?existing:summary.create(plan,state.provider,state.model);o.doc.summary_job=job;o.summaryJob=job;job.status='running';await persist(o.doc);while(isCurrent(o)&&!o.stop){await admission(o);if(o.stop)return;job.in_flight=job.results.length;await persist(o.doc);if(!isCurrent(o)||o.stop)return;const answer=await d.request('ask',summary.request(plan,job),o.abort.signal);if(!isCurrent(o))return;if(o.stop)throw new DOMException('Request cancelled','AbortError');const final=summary.accept(plan,job,answer);if(final){o.doc.ai_answers||=[];o.doc.ai_answers.push(final);o.doc.summary_job=null;await persist(o.doc);state.message='整篇摘要已保存；仍需核对引用。';return;}await persist(o.doc);}if(!isCurrent(o)||o.doc.summary_job!==job)return;job.status='paused';await persist(o.doc);state.message='已停止后续请求；保存的分批进度需再次确认后继续。';}
- async function runTranslation(o:Domain){if(state.source===state.target)throw Error('请选择不同的原文与目标语言。');const provider=state.provider,model=state.model,source=state.source,target=state.target,providerName=provider==='codex'?'chatgpt_subscription_translation':'claude_subscription_translation';const plan=core.subscriptionPlan(o.doc,selection!.segments.map(c=>c.id),source,target,providerName,model);for(const window of plan.windows){if(!isCurrent(o)||o.stop)return;const before=window.segments.map((cue:SourceCue)=>JSON.stringify(o.doc.segments.find((s:SourceCue)=>s.id===cue.id)?.translations?.[target]));await admission(o);if(o.stop)return;const result=await d.request('translate-subscription',{source,target,provider,...(model?{model}:{}),segments:window.segments,context:window.context,glossary:window.glossary,memory:window.memory,consent:true},o.abort.signal);if(!isCurrent(o)||o.stop)return;if(!core.sameCueSnapshot(o.doc,window.snapshot)||JSON.stringify(core.relevantGlossary(o.doc,target,window.snapshot))!==JSON.stringify(window.glossary)||window.segments.some((cue:SourceCue,i:number)=>JSON.stringify(o.doc.segments.find((s:SourceCue)=>s.id===cue.id)?.translations?.[target])!==before[i]))throw Error('原文、上下文或人工译文已变化，未覆盖。');if(!Array.isArray(result.translations)||result.translations.length!==window.segments.length||result.translations.some((t:Domain,i:number)=>t.id!==window.segments[i].id||t.source_text!==window.segments[i].text||typeof t.text!=='string'||!t.text.trim()||t.text.length>12000))throw Error('译文结果与原文不完整对应，未保存。');const contextId=d.uuid();o.doc.translation_contexts||={};o.doc.translation_contexts[contextId]=window.snapshot;for(const item of result.translations){const segment=o.doc.segments.find((s:SourceCue)=>s.id===item.id);segment.translations||={};segment.translations[target]={text:item.text,source_text:item.source_text,source_language:source,document_language:o.doc.language||'',provider:providerName,...(model?{requested_model:model}:{}),context_id:contextId,context_version:2,target_language:target,glossary_snapshot:window.glossary,input_revision:item.input_revision,quality_warnings:Array.isArray(item.quality_warnings)?item.quality_warnings.filter((code:string)=>core.translationQualityMessage({quality_warnings:[code]})):[]};}o.doc.translation_contexts=core.cleanContexts(o.doc.translation_contexts,o.doc.segments);core.invalidateSearch(o.doc);await persist(o.doc);emit();}state.message='所选范围的译文已保存，请在译文核对中检查。';}
+ async function runTranslation(o:Domain){
+  if(state.source===state.target)throw Error('请选择不同的原文与目标语言。');
+  const {provider,model,source,target}=state,providerName=summary.providerIdentity(provider)+'_translation';
+  const plan=core.subscriptionPlan(o.doc,selection!.segments.map(c=>c.id),source,target,providerName,model);
+  for(const window of plan.windows){
+   if(!isCurrent(o)||o.stop)return;
+   const before=window.segments.map((cue:SourceCue)=>JSON.stringify(o.doc.segments.find((s:SourceCue)=>s.id===cue.id)?.translations?.[target]));
+   await admission(o);if(o.stop)return;
+   const result=await d.request('translate-subscription',{source,target,provider,...(model?{model}:{}),segments:window.segments,context:window.context,glossary:window.glossary,memory:window.memory,consent:true},o.abort.signal);
+   if(!isCurrent(o)||o.stop)return;
+   if(!core.sameCueSnapshot(o.doc,window.snapshot)||JSON.stringify(core.relevantGlossary(o.doc,target,window.snapshot))!==JSON.stringify(window.glossary)||window.segments.some((cue:SourceCue,i:number)=>JSON.stringify(o.doc.segments.find((s:SourceCue)=>s.id===cue.id)?.translations?.[target])!==before[i]))throw Error('原文、上下文或人工译文已变化，未覆盖。');
+   if(!Array.isArray(result.translations)||result.translations.length!==window.segments.length||result.translations.some((t:Domain,i:number)=>!summary.matchesProvider(t,provider,model,true)||t.id!==window.segments[i].id||t.source_text!==window.segments[i].text||typeof t.text!=='string'||!t.text.trim()||t.text.length>12000))throw Error('译文与原文或所选模型不符，未保存。');
+   const contextId=d.uuid();o.doc.translation_contexts||={};o.doc.translation_contexts[contextId]=window.snapshot;
+   for(const item of result.translations){
+    const segment=o.doc.segments.find((s:SourceCue)=>s.id===item.id);segment.translations||={};
+    segment.translations[target]={text:item.text,source_text:item.source_text,source_language:source,document_language:o.doc.language||'',provider:providerName,...(model?{requested_model:model}:{}),context_id:contextId,context_version:2,target_language:target,glossary_snapshot:window.glossary,input_revision:item.input_revision,quality_warnings:Array.isArray(item.quality_warnings)?item.quality_warnings.filter((code:string)=>core.translationQualityMessage({quality_warnings:[code]})):[]};
+   }
+   o.doc.translation_contexts=core.cleanContexts(o.doc.translation_contexts,o.doc.segments);core.invalidateSearch(o.doc);await persist(o.doc);emit();
+  }
+  state.message='所选范围的译文已保存，请在译文核对中检查。';
+ }
  function settleLocalDrafts(){
  for(const [key,draft] of drafts){const saved=draft.segment?.translations?.[draft.target];if(draft.doc===doc&&draft.draftText===saved?.text&&draft.expected===JSON.stringify(saved)){drafts.delete(key);delete draft.draftText;}}
  if(pendingGlossary?.doc===doc){const pending=pendingGlossary;if(glossaryDrafts.get(pending.key)===pending.text)glossaryDrafts.delete(pending.key);if(glossaryKey()===pending.key&&state.glossary===pending.text)syncGlossary();pendingGlossary=null;}
@@ -153,7 +207,8 @@ export function createAiController(d:AiDependencies) {
  function syncGlossary(){const saved=savedGlossary();state.glossary=glossaryDrafts.get(glossaryKey())??saved;state.glossaryDirty=state.glossary!==saved;}
  async function runOffline(o:Domain){
  if(!state.offlineAvailable||state.source===state.target)throw Error('当前服务没有可用离线翻译，或原文与目标语言相同。');
- const source=state.source,target=state.target,pending=o.doc.segments.filter((s:Domain)=>selection!.segments.some(c=>c.id===s.id)&&!(core.translationCurrent(s,o.doc,s.translations?.[target])&&(s.translations[target].manual_review||s.translations[target].source_language===source)));
+ const selected=new Set(selection!.segments.map(cue=>cue.id));
+ const source=state.source,target=state.target,pending=o.doc.segments.filter((s:Domain)=>selected.has(s.id)&&!(core.translationCurrent(s,o.doc,s.translations?.[target])&&(s.translations[target].manual_review||s.translations[target].source_language===source)));
  for(const batch of core.offlineTranslationBatches(pending)){if(!isCurrent(o)||o.stop)return;const versions=batch.map((s:Domain)=>JSON.stringify(s.translations?.[target]));await admission(o);if(o.stop)return;const result=await d.request('translate',{source,target,segments:batch,allow_download:state.allowDownload},o.abort.signal);if(!isCurrent(o)||o.stop)return;
  if(!Array.isArray(result.translations)||result.translations.length!==batch.length||new Set(result.translations.map((t:Domain)=>t.id)).size!==batch.length||result.translations.some((t:Domain)=>!batch.some((s:Domain)=>s.id===t.id&&s.text===t.source_text)||typeof t.text!=='string'||!t.text.trim()||t.text.length>12000))throw Error('离线译文与原文不完整对应，未保存。');
  if(batch.some((s:Domain,i:number)=>JSON.stringify(o.doc.segments.find((c:Domain)=>c.id===s.id)?.translations?.[target])!==versions[i]))throw Error('译文已被修改，未覆盖。');
@@ -185,8 +240,18 @@ export function createAiController(d:AiDependencies) {
   if(!unsavedContent)state.message='';
   emit();
  }
+ function ollamaModel(){
+  const configured=languageStatus?.ai?.ollama?.model_selection?.default;
+  return typeof configured==='string'?configured:'';
+ }
  const commands:AiCommands={
- configure(patch){invalidate();state={...state,...patch};syncGlossary();emit();},
+ providerLabel:summary.providerLabel,
+ configure(patch){
+  invalidate();
+  const newProvider=patch.provider&&patch.provider!==state.provider;
+  state={...state,...(newProvider?{model:patch.provider==='ollama'?ollamaModel():''}:{}),...patch};
+  syncGlossary();emit();
+ },
  consent(value){state.consent=value===true;clearError();emit();},
  async connect(){const check=++connectionChecks;invalidate();capability=null;languageStatus=null;state.connected=false;state.offlineAvailable=false;state.consent=false;state.message='正在检查本地 AI 连接…';emit();try{
  await d.access.refresh();if(closed||check!==connectionChecks)return;
@@ -196,16 +261,38 @@ export function createAiController(d:AiDependencies) {
  try{nextLanguage=await d.request('language-tools');}catch{/* Existing reading remains available. */}
  if(closed||check!==connectionChecks||epoch!==connectionEpoch||binding!==d.access.identity()||generation!==d.access.generation)return;
  capability=nextCapability;languageStatus=nextLanguage;state.offlineAvailable=languageStatus?.local_translation===true;
+ if(state.provider==='ollama'&&!state.model)state.model=ollamaModel();
  state.connected=d.access.allows('aiActions')&&!!(languageStatus||capability);
- state.message=state.connected?'已连接本地服务；本次任务是否可执行，请查看提供商与执行方式状态。':d.access.allows('aiActions')?'未能读取本地 AI 服务状态，请检查服务是否运行并重新检查连接。':'当前连接未授权 AI 操作；阅读不受影响。';emit();
+ state.message=state.connected?'':d.access.allows('aiActions')?'未能读取本地 AI 服务状态，请检查服务是否运行并重新检查连接。':'当前连接未授权 AI 操作；阅读不受影响。';emit();
  }catch(e){if(!closed&&check===connectionChecks){state.connected=false;error(e);}}},
- async submit(){if(unsavedContent||state.busy||!state.consent||!doc||(!selection&&state.purpose!=='summary'))return;const readiness=taskReadiness();if(!readiness.ready){state.consent=false;state.message=readiness.reason;emit();return;}const o:Domain={doc,signature:signature(doc),binding:d.access.identity(),generation:d.access.generation,stop:false,abort:new AbortController()};owner=o;state.busy=true;state.consent=false;clearError();emit();try{summary.model(state.model);const backgroundMode=state.purpose==='summary'&&state.execution==='background',offlineMode=state.purpose==='translation'&&state.translationEngine==='offline',providerStatus=backgroundMode?capability?.providers?.[state.provider]:languageStatus?.ai?.[state.provider];if(!offlineMode&&!(backgroundMode?providerStatus?.supported===true:providerStatus?.ready===true))throw Error('当前服务未声明此提供商可用。');if(!offlineMode&&state.model&&providerStatus?.model_selection?.supported!==true)throw Error('此服务未声明支持指定模型，未发送请求。');if(state.purpose==='summary'&&state.execution==='background')await background(o);else if(state.purpose==='summary')await runSummary(o);else if(state.purpose==='translation')await (state.translationEngine==='offline'?runOffline(o):runTranslation(o));else await runQuestion(o);}catch(e){if(isCurrent(o)){if(!o.persistenceFailed&&o.summaryJob&&o.doc.summary_job===o.summaryJob){o.summaryJob.status=o.summaryJob.in_flight===null?'failed':'interrupted';try{await persist(o.doc);}catch{/* Retain only the current owner's failed checkpoint in memory. */}}if(isCurrent(o)&&!o.stop)error(e);}}finally{if(owner===o){owner=null;state.busy=false;state.resumeKey=null;emit();}}},
+ async submit(){
+  if(unsavedContent||state.busy||!state.consent||!doc||(!selection?.segments.length&&state.purpose!=='summary'))return;
+  const readiness=taskReadiness();if(!readiness.ready){state.consent=false;state.message=readiness.reason;emit();return;}
+  const o:Domain={doc,signature:signature(doc),binding:d.access.identity(),generation:d.access.generation,stop:false,abort:new AbortController()};
+  owner=o;state.busy=true;state.consent=false;clearError();emit();
+  try{
+   const offlineMode=state.purpose==='translation'&&state.translationEngine==='offline';
+   if(!offlineMode)summary.model(state.model,state.provider);
+   if(state.purpose==='summary'&&state.execution==='background')await background(o);
+   else if(state.purpose==='summary')await runSummary(o);
+   else if(state.purpose==='translation')await (offlineMode?runOffline(o):runTranslation(o));
+   else await runQuestion(o);
+  }catch(e){
+   if(isCurrent(o)){
+    if(!o.persistenceFailed&&o.summaryJob&&o.doc.summary_job===o.summaryJob){
+     o.summaryJob.status=o.summaryJob.in_flight===null?'failed':'interrupted';
+     try{await persist(o.doc);}catch{/* Retain only the current owner's failed checkpoint in memory. */}
+    }
+    if(isCurrent(o)&&!o.stop)error(e);
+   }
+  }finally{if(owner===o){owner=null;state.busy=false;state.resumeKey=null;emit();}}
+ },
  async retrySave(){if(!doc||!unsavedContent||state.busy)return;const recovery=recoveries.find(r=>r.owner===doc);if(!recovery||recovery.authority!==live||recovery.revision!==d.getRevision(doc.key)){error(Error('原文已变化，请下载保留的未保存结果，不能覆盖新来源。'));return;}try{await persist(doc);settleLocalDrafts();state.message='当前文稿已保存。';emit();}catch(e){if(!unsavedContent)error(e);}},
  exportCurrentDocument(){if(!doc)return;try{if(!d.download)throw Error('下载功能未连接');d.download((doc.title||'reader')+'.json',JSON.stringify(doc,null,2));}catch(e){error(e);}},
  exportRecovery(id){const recovery=recoveries.find(r=>r.id===id);if(!recovery)return;try{if(!d.download)throw Error('下载功能未连接');d.download((recovery.document.title||'reader')+'.unsaved.json',JSON.stringify(recovery.document,null,2));}catch(e){error(e);}},
  discardRecovery(id){const recovery=recoveries.find(r=>r.id===id);if(!recovery)return;recoveries=recoveries.filter(r=>r!==recovery);if(recovery.owner===doc){unsavedContent=false;doc=live?clone(live):null;review=null;state.review=null;sourceRevision=signature(doc);ownSelectionAliases.clear();syncGlossary();}emit();},
  async resetSummary(){if(!doc||state.busy)return;invalidate();try{doc.summary_job=null;await persist(doc);state.message='已清除分批摘要进度；新摘要需重新核对全部范围并确认。';emit();}catch(e){error(e);}},
- stop(){if(owner){owner.stop=true;owner.abort?.abort();}state.consent=false;state.message='已请求中止当前前台请求，并停止后续发送；已用额度无法撤回。后台任务请使用任务取消按钮。';clearError();emit();},
+ stop(){if(owner){owner.stop=true;owner.abort?.abort();}state.consent=false;state.message='已请求中止当前前台请求，并停止后续发送。'+(state.provider==='ollama'?'':'已用额度无法撤回。')+'后台任务请使用任务取消按钮。';clearError();emit();},
  async refreshTasks(){try{await d.access.refresh();if(!d.access.allows('backgroundTasks'))throw Error('当前连接不可查询后台任务。');const binding=d.access.identity(),generation=d.access.generation,failures:string[]=[];for(const e of entries.filter(entryBound)){try{await queryEntry(e);if(e.cancelRequested)await cancelEntry(e);}catch(error){failures.push(error instanceof Error?error.message:'原任务查询失败');if(journalError)break;}}if(client.list&&!journalError){const response=await client.list();if(binding===d.access.identity()&&generation===d.access.generation&&response.protocolVersion===1&&Array.isArray(response.tasks))externalTasks=[...externalTasks.filter(t=>t.archivedAt),...response.tasks];}state.message=failures.length?failures.join('；'):'已查询原任务；不会自动续跑。';emit();}catch(e){error(e);}},
  async loadArchivedTasks(){try{if(!client.listArchived)throw Error('执行器不支持归档查询。');const binding=d.access.identity(),generation=d.access.generation;await d.access.refresh();if(binding!==d.access.identity()||generation!==d.access.generation||!d.access.allows('backgroundTasks'))throw Error('连接已变化。');const response=await client.listArchived({after:archiveCursor,limit:20});if(binding!==d.access.identity()||generation!==d.access.generation)return;if(response.protocolVersion!==1||!Array.isArray(response.tasks))throw Error('归档回执无效');externalTasks=[...externalTasks.filter(t=>!response.tasks.some((n:Domain)=>n.taskId===t.taskId)),...response.tasks];archiveCursor=response.nextAfter||response.nextCursor||'';emit();}catch(e){error(e);}},
  async lookupTask(id){if(!id.trim())return;try{const binding=d.access.identity(),generation=d.access.generation;await d.access.refresh();if(binding!==d.access.identity()||!d.access.allows('backgroundTasks'))throw Error('连接已变化。');const response=await client.get(id.trim());if(generation!==d.access.generation||response.protocolVersion!==1||response.task?.taskId!==id.trim())throw Error('任务查询身份不一致');externalTasks=[...externalTasks.filter(t=>t.taskId!==response.task.taskId),response.task];emit();}catch(e){error(e);}},
@@ -224,7 +311,7 @@ export function createAiController(d:AiDependencies) {
  async exportTask(key){const e=entries.find(e=>e.key===key),external=externalTasks.find(t=>'external:'+t.taskId===key);if(!e&&!external)return;try{let task=e?.task;if(e){await queryEntry(e);task=e.task;}else{const binding=d.access.identity(),generation=d.access.generation;await d.access.refresh();if(binding!==d.access.identity()||!d.access.allows('backgroundTasks'))throw Error('连接已变化');const response=await client.get(external!.taskId);if(generation!==d.access.generation||identityKey(response.task)!==identityKey(external!))throw Error('独立结果身份已变化，请重新查询');task=response.task;}const result=tasks.recoveryFor(task);if(!result)throw Error('完整结果尚不可用，未导出。');if(!d.download)throw Error('下载功能未连接，未导出。');d.download('coconut-summary-'+task.taskId+'.json',JSON.stringify(result,null,2));state.message='已发起独立摘要结果下载。包含提交原文与引用，不是书架备份。';emit();}catch(e){error(e);}},
  exportHistory(){if(!doc)return;try{if(!d.download)throw Error('下载功能未连接');d.download((doc.title||'reader')+'.ai-reading.md',core.aiReadingMarkdown(doc));}catch(e){error(e);}},
  answerMetadata(index){const answer=doc?.ai_answers?.[index];if(!answer)return {freshness:'unknown',citations:[]};const cached=answerCache.get(answer);if(cached?.source===sourceRevision)return cached.value;const value={freshness:answer.purpose==='summary'?core.summaryFreshness(answer,doc):core.answerFreshness(answer,doc),citations:(answer.citations||[]).map((id:string)=>({id,available:doc!.segments.some((cue:SourceCue)=>cue.id===id)}))};answerCache.set(answer,{source:sourceRevision,value});return value;},
- navigate:d.navigate
+ navigate(id){if(state.busy)return;invalidate();emit();d.navigate(id);}
  };
  function setDocument(next:Domain|null,externalRevision='',nextSelection?:AiSelection|null){
  if(pendingWrite){deferredDocument={next,externalRevision,nextSelection};return;}
@@ -232,7 +319,13 @@ export function createAiController(d:AiDependencies) {
  if(next!==live||nextSignature!==sourceRevision){invalidate();commands.closeReview();ownSelectionAliases.clear();unsavedContent=false;live=next;doc=next?clone(next):null;sourceRevision=nextSignature;selection=null;}
  let incoming:AiSelection|null=nextSelection===undefined?(next?{documentKey:next.key,revision:externalRevision,segments:next.segments.map(({id,text,start,end,speaker}:SourceCue)=>({id,text,start,end,speaker}))}:null):nextSelection;
  if(incoming&&next===live&&externalRevision===String(d.getRevision(incoming.documentKey))&&ownSelectionAliases.has(JSON.stringify(incoming)))incoming={...incoming,revision:externalRevision};
- if(incoming&&(incoming.documentKey!==next?.key||incoming.revision!==externalRevision||incoming.segments.some(c=>!next?.segments.some((s:SourceCue)=>s.id===c.id&&s.text===c.text)))){invalidate();selection=null;state.message='选择的原文依据已变化，请重新选择。';}else if(JSON.stringify(selection)!==JSON.stringify(incoming)){invalidate();selection=incoming?clone(incoming):null;}
+ const source=incoming&&next?new Map<string,string>(next.segments.map((cue:SourceCue)=>[cue.id,cue.text])):null;
+ if(incoming&&(incoming.documentKey!==next?.key||incoming.revision!==externalRevision||
+    incoming.segments.some(cue=>!source?.has(cue.id)||source.get(cue.id)!==cue.text))){
+    invalidate();selection=null;state.message='选择的原文依据已变化，请重新选择。';
+ }else if(JSON.stringify(selection)!==JSON.stringify(incoming)){
+    invalidate();selection=incoming?clone(incoming):null;
+ }
  syncGlossary();if(next?.language&&['en','zh','ja','ko','fr','de','es'].includes(next.language))state.source=next.language;emit();}
  return {commands,subscribe(fn:()=>void){listeners.add(fn);return()=>listeners.delete(fn);},getSnapshot:()=>state,
  setDocument,prepareSummary,

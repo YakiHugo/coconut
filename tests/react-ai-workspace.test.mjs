@@ -104,6 +104,21 @@ test('provider readiness stays separate from transport and follows current provi
  h.controller.commands.configure({purpose:'summary',execution:'background'});h.controller.commands.consent(true);await h.controller.commands.submit();assert.equal(h.journal,null);assert.equal(h.calls.length,0);
  h.controller.commands.configure({provider:'claude',execution:'foreground'});assert.equal(h.controller.getSnapshot().readiness.ready,true);h.controller.commands.consent(true);h.controller.commands.configure({model:'selected-model'});assert.equal(h.controller.getSnapshot().consent,false);assert.equal(h.controller.getSnapshot().readiness.ready,false);assert.match(h.controller.getSnapshot().readiness.reason,/清空模型/);
 });
+test('provider switches revoke consent and a changed local model cannot silently replace the reviewed identity',async()=>{
+ let configured='authored:small';
+ const h=setup({languageStatus:()=>({ai:{kimi:{ready:true,model_selection:{supported:true}},ollama:{ready:true,model_selection:{supported:true,default:configured}}}}),
+  request:async()=>({provider:'claude_subscription',requested_model:configured,answer:'Wrong provider',citations:['a']})});
+ const {commands,getSnapshot}=h.controller;
+ commands.configure({question:'Explain',provider:'kimi',model:'vendor/alias'});
+ await commands.connect();commands.consent(true);commands.configure({provider:'ollama'});
+ assert.equal(getSnapshot().consent,false);assert.equal(getSnapshot().model,'authored:small');
+ commands.consent(true);await commands.submit();
+ assert.equal(h.calls.length,1);assert.equal(h.calls[0].body.provider,'ollama');assert.equal(h.doc.ai_answers,undefined);
+ configured='authored:changed';await commands.connect();
+ assert.equal(getSnapshot().readiness.ready,false);
+ commands.consent(true);await commands.submit();assert.equal(h.calls.length,1);
+ commands.configure({provider:'kimi'});assert.equal(getSnapshot().model,'');
+});
 test('foreground-only language service remains usable while background choice is actionable and disabled',async()=>{
  const h=setup({offline:true,client:{describe:async()=>{throw Error('404');}}});await h.controller.commands.connect();assert.equal(h.controller.getSnapshot().readiness.ready,true);
  h.controller.commands.configure({purpose:'summary',execution:'background'});assert.equal(h.controller.getSnapshot().readiness.ready,false);assert.match(h.controller.getSnapshot().readiness.reason,/保持此页打开/);

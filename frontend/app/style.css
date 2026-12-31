@@ -194,22 +194,68 @@ p{line-height:1.7}
 .rw-empty,.rw-annotations>div{background:var(--reading-raised);border-radius:3px}
 .rw-translation,.rw-player p,.rw-media-unavailable{color:var(--muted)}
 .rw-passage{border-color:var(--reading-edge)}
-.rw-summary-heading h2{font-family:var(--reading-font-family,var(--ui-font));font-size:28px;font-weight:550;letter-spacing:-.035em}
-.react-ai-panel,.remote-media,.native-media-panel{max-width:872px;margin:20px auto 50px;padding:24px 0;border-top:1px solid var(--reading-edge)}
-.react-ai-panel-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.react-ai-panel .react-ai-trigger{font-size:14px;padding:8px 14px;margin:0}
-.react-ai-panel .react-ai-trigger[aria-expanded=true]{background:var(--reading-selected);color:var(--accent)}
-.react-ai-panel .react-ai-close{margin:0}
+.remote-media,.native-media-panel{max-width:872px;margin:20px auto 50px;padding:24px 0;border-top:1px solid var(--reading-edge)}
+.reader-workspace .rw-ai-button{display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto;border:0;border-radius:8px;padding:6px 8px;color:var(--accent);font-size:13px;font-weight:600}
+.reader-workspace .rw-ai-button:active{background:var(--home-edge)}
+@media(max-width:480px){
+  .reader-workspace .rw-content-switch .rw-search-trigger span,.rw-ai-button svg{display:none}
+  .reader-workspace .rw-content-switch .rw-search-trigger{padding-inline:6px}
+  .reader-workspace .rw-content-switch .rw-mode-tabs:has([data-mode=transcript]){gap:12px}
+  .reader-workspace .rw-mode-tabs:has([data-mode=transcript]) svg{display:none}
+}
+/* Keep the current cue and its scroll container in place behind this page. */
+.reader-workspace .rw-dialog:has(>.ai-handoff){width:min(460px,calc(100vw - 32px))}
+.ai-handoff p{margin:0 0 18px;font-size:15px;line-height:1.7;color:var(--muted)}
+.ai-handoff textarea{width:100%;font-size:14px;min-height:11em;margin-bottom:12px}
+.ai-handoff>div{display:flex;gap:10px;flex-wrap:wrap}
+.reader-workspace .ai-handoff button{flex:1 0 auto;min-height:44px;font-size:14px}
+.reader-workspace .ai-handoff button:first-child{color:var(--home-action-text);background:var(--accent)}
+.react-ai-panel[data-open]{position:fixed;inset:var(--app-header-height) 0 0;z-index:30;overflow:auto;overscroll-behavior:contain;background:var(--surface);padding:0 max(18px,calc((100% - 872px) / 2)) 80px}
+.react-ai-panel-header{display:flex;position:sticky;top:0;z-index:16;background:var(--surface);align-items:center;gap:12px;padding:16px 0}
+.react-ai-panel-header strong{min-width:0;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.react-ai-panel-header button{flex-shrink:0}
+.react-ai-panel .react-ai-close{margin:0;border:0;font-size:24px;padding:2px 12px}
 .react-ai-panel .ai-glossary,.react-ai-panel .ai-review-history,.react-ai-panel .ai-task-tools{margin:16px 0;padding-top:12px;border-top:1px solid var(--reading-edge)}
 .react-ai-panel .ai-glossary h4,.react-ai-panel .ai-review-history h4,.react-ai-panel .ai-task-tools h4{margin:0 0 8px;font-size:14px;font-weight:550;color:var(--text)}
-.react-ai-panel fieldset{border:0;padding:20px 0;display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end}
-.react-ai-panel .rw-choice{flex-wrap:wrap}
-.react-ai-panel .rw-choice-options{left:0;right:auto}
+.ai-workspace{overflow-wrap:anywhere}
+.ai-workspace>nav{display:flex;flex-wrap:wrap;margin:16px 0;gap:4px;border-bottom:1px solid var(--reading-edge)}
+.react-ai-panel .ai-workspace>nav button{margin:0;padding:12px 14px;border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;font-size:14px;color:var(--muted)}
+.react-ai-panel .ai-workspace>nav [aria-current]{border-bottom-color:var(--accent);color:var(--accent);font-weight:600}
+.ai-workspace>nav small{font-size:11px;margin-inline-start:5px}
+.react-ai-panel fieldset{min-width:0;border:0;margin:0;padding:0;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,176px),1fr))}
+.react-ai-panel .ai-question{grid-column:1/-1}
+.react-ai-panel .rw-choice{display:grid;gap:6px;align-content:start}
+.react-ai-panel .rw-choice-label{line-height:1.7;font-size:13px}
+.react-ai-panel .rw-choice>button{margin:0;width:100%;min-height:40px;gap:4px;border-radius:7px;font-size:14px}
+.react-ai-panel .rw-choice-options{left:0;right:auto;max-width:100%}
+.ai-review .rw-choice{display:inline-grid;margin-inline-end:12px}
 .react-ai-panel label{font-size:13px;display:block;line-height:1.7}
-.react-ai-panel label select,.react-ai-panel label textarea,.react-ai-panel label input:not([type=checkbox]){display:block;margin-top:6px;padding:10px;border:1px solid var(--reading-edge);background:var(--surface);border-radius:3px;max-width:100%}
+.react-ai-panel label textarea,.react-ai-panel label input:not([type=checkbox]){display:block;margin-top:6px;padding:7px 10px;border:1px solid var(--reading-edge);background:var(--surface);border-radius:7px;width:100%;min-height:40px;font-size:14px}
 .react-ai-panel textarea{width:100%;min-height:80px}
 .react-ai-panel p,.remote-media p{font-size:13px;color:var(--muted)}
-.react-ai-panel button{margin:5px 6px 5px 0;font-size:12px}
+.react-ai-panel button{margin:5px 6px 5px 0;font-size:13px;border-radius:7px}
+.react-ai-panel button:focus-visible{box-shadow:inset 0 -2px currentColor;text-decoration:underline;text-underline-offset:3px}
+.ai-workspace :is(.ai-connect,.ai-confirm){display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.ai-workspace :is(.ai-connect p,.ai-confirm label){flex:1 1 300px;margin:0}
+.ai-workspace p:empty{display:none}
+.ai-workspace [data-testid=ai-scope]{white-space:pre-line;background:var(--reading-raised);padding:12px 16px;border-radius:8px}
+.ai-workspace .ai-confirm label{display:flex;align-items:start}
+.ai-workspace .ai-confirm input{margin-top:3px}
+.ai-workspace .ai-submit{border:0;background:var(--accent);color:var(--home-action-text)}
+.ai-workspace .ai-submit:enabled:hover{filter:brightness(1.15)}
+.ai-workspace .ai-answer{font-size:16px;line-height:1.85;white-space:pre-wrap;color:var(--text)}
+.ai-history .rw-summary-body,.ai-history .rw-summary-body p{color:var(--text);font-size:16px;line-height:1.85}
+.ai-workspace .rw-dialog{max-width:min(660px,calc(100vw - 32px))}
+.ai-workspace .rw-dialog p{font-size:15px;color:var(--text)}
+@media(max-width:560px){
+  .react-ai-panel .ai-workspace>nav button{font-size:12px;padding:11px 5px}
+  .ai-workspace>nav{justify-content:space-between;gap:2px}
+  .ai-workspace>nav small{display:none}
+  .react-ai-panel fieldset{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .react-ai-panel fieldset label,.react-ai-panel fieldset>.rw-choice:last-child{grid-column:1/-1}
+  .react-ai-panel .ai-workspace label :is(textarea,input:not([type=checkbox])){font-size:16px}
+  .react-ai-panel .ai-confirm button{flex:auto;min-height:44px}
+}
 .react-ai-panel h2{font-size:21px}
 .react-ai-panel h3{font-size:16px}
 .react-ai-panel article{padding:18px 0;border-bottom:1px solid var(--reading-edge);overflow-wrap:anywhere}
@@ -225,7 +271,7 @@ p{line-height:1.7}
 .app-toast[data-tone=error] .toast-icon{background:transparent;color:var(--danger);border:1px solid var(--danger)}
 .app-toast button{flex-shrink:0;display:flex;align-items:center;justify-content:center;width:28px;height:28px;margin:-3px -4px -3px 0;padding:0;border:0;color:var(--muted);font-size:20px}
 @keyframes toast-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-@media(max-width:1100px){.reader-workspace{width:calc(100% - 48px)}.react-ai-panel,.remote-media,.native-media-panel,.recovery-options{margin-inline:40px}}
+@media(max-width:1100px){.reader-workspace{width:calc(100% - 48px)}.remote-media,.native-media-panel,.recovery-options{margin-inline:40px}}
 @media(max-width:760px){
   .react-app{--app-header-height:108px}
   .react-app>.app-sidebar{grid-template-columns:1fr auto;gap:5px;padding-block:8px}
@@ -237,7 +283,7 @@ p{line-height:1.7}
   h1{font-size:36px;letter-spacing:-.06em;margin:25px 0 20px}
   .lede{font-size:13px}
   .reader-workspace{width:calc(100% - 40px);padding:28px 0}
-  .react-ai-panel,.remote-media,.native-media-panel,.recovery-options{margin:20px 22px;padding:22px 0}
+  .remote-media,.native-media-panel,.recovery-options{margin:20px 22px;padding:22px 0}
   .app-message{margin-inline:22px}
   .activity-panel{width:360px;padding:20px}
 }

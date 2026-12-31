@@ -64,8 +64,8 @@ export async function createTaskStore({directory,providers,readerDirectory=path.
   if(!value||value.protocolVersion!==1||!['summary','interview'].includes(value.kind)||value.consent!==true)throw fail('仅支持明确同意的 v1 摘要或编辑访谈任务');
   if(typeof value.idempotencyKey!=='string'||! /^[a-zA-Z0-9_-]{1,128}$/.test(value.idempotencyKey))throw fail('提交幂等键无效');
   if(!value.document||typeof value.document.key!=='string'||!value.document.key||value.document.key.length>1000||typeof value.document.revision!=='string'||!value.document.revision||value.document.revision.length>200)throw fail('文稿标识或 revision 无效');
-  if(!['codex','claude'].includes(value.provider))throw fail('请选择支持的本地 AI 工具');
-  let model;try{model=normalizeModel(value.model);}catch(error){throw fail(error.message);}
+  if(!Summary.providerIdentity(value.provider)||value.kind==='interview'&&!['codex','claude'].includes(value.provider))throw fail('请选择支持的本地 AI 工具');
+  let model;try{model=normalizeModel(value.model,value.provider);}catch(error){throw fail(error.message);}
   const plan=engine(value.kind).plan({segments:value.segments});
   const input={kind:value.kind,document:{key:value.document.key,revision:value.document.revision},provider:value.provider,snapshot:plan.source,...(model?{model}:{})};
   return {input,plan,inputDigest:hash(input),idempotencyKey:value.idempotencyKey};
@@ -75,7 +75,8 @@ export async function createTaskStore({directory,providers,readerDirectory=path.
   if(value.checkpoint)value.checkpoint={version:1,completed:task.checkpoint.notes.length,inFlight:task.checkpoint.inFlight};
   if(value.result&&result)value.result.input_snapshot={version:1,segments:clone(task.snapshot)};
   else delete value.result;
-  value.resume={eligible:['interrupted','failed'].includes(task.status)&&!archived(task)&&(task.resumeReceipts?.length||0)<64,completedBatches:task.checkpoint?.notes.length||0,remainingRequests:task.status==='succeeded'?0:task.progress.total-(task.checkpoint?.notes.length||0),outcomeUnknown:task.checkpoint?task.checkpoint.inFlight!==null:['interrupted','failed'].includes(task.status),notice:'只复用已校验且已落盘的分批结果；上次在途请求的结果及额度可能未知，明确续跑可能再次消耗额度。'};
+  value.resume={eligible:['interrupted','failed'].includes(task.status)&&!archived(task)&&(task.resumeReceipts?.length||0)<64,completedBatches:task.checkpoint?.notes.length||0,remainingRequests:task.status==='succeeded'?0:task.progress.total-(task.checkpoint?.notes.length||0),outcomeUnknown:task.checkpoint?task.checkpoint.inFlight!==null:['interrupted','failed'].includes(task.status),
+    notice:'只复用已校验并保存的批次。上次请求可能已执行，续跑需重新确认。'+(task.provider==='ollama'?'':'重试可能再次计费。')};
   return value;
  }
  function serial(action){const work=queue.then(action);queue=work.catch(()=>{});return work;}
@@ -214,7 +215,9 @@ export async function createTaskStore({directory,providers,readerDirectory=path.
  }
  try{await recover();}catch(error){await release();throw error;}
  return Object.freeze({
-  describe(){return {protocolVersion:1,executor:{type:'local-node',online:!closed&&!broken},supportedTaskKinds:['summary','interview'],enabled:!closed&&!broken,execution:{concurrency:1,disconnect:'continue',restart:'interrupt_without_retry',resume:'explicit_checkpoint_with_identity',cancel:'request_then_settle'},providers:{codex:{supported:true,availability:'not_checked',model_selection:{supported:true}},claude:{supported:true,availability:'not_checked',model_selection:{supported:true}}},archive:{supported:true,identityPrecondition:true,restore:'original_identity_without_execution',automaticDeletion:false},limits:{tasks:MAX_TASKS,archivedTasks:MAX_ARCHIVED_TASKS,archivePage:50,pending:MAX_PENDING,bodyBytes:TASK_BODY_BYTES,ledgerBytes:maxLedgerBytes},remoteSubmission:false};},
+  describe(){return {protocolVersion:1,executor:{type:'local-node',online:!closed&&!broken},supportedTaskKinds:['summary','interview'],enabled:!closed&&!broken,execution:{concurrency:1,disconnect:'continue',restart:'interrupt_without_retry',resume:'explicit_checkpoint_with_identity',cancel:'request_then_settle'},
+    providers:Object.fromEntries(Summary.providers.map(({value})=>[value,{supported:true,availability:'not_checked',model_selection:{supported:true},supportedTaskKinds:['codex','claude'].includes(value)?['summary','interview']:['summary']} ])),
+    archive:{supported:true,identityPrecondition:true,restore:'original_identity_without_execution',automaticDeletion:false},limits:{tasks:MAX_TASKS,archivedTasks:MAX_ARCHIVED_TASKS,archivePage:50,pending:MAX_PENDING,bodyBytes:TASK_BODY_BYTES,ledgerBytes:maxLedgerBytes},remoteSubmission:false};},
   submit(value){
    let normalized;try{normalized=normalize(value);}catch(error){return Promise.reject(error);}
    return serial(async()=>{
