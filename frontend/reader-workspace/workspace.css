@@ -49,8 +49,6 @@
 .rw-search-panel>label{flex:1;min-width:0}.reader-workspace .rw-search-panel input{width:100%;padding:10px 12px;background:var(--reading-raised);border:1px solid var(--reading-edge);font-size:13px}
 .rw-search-count{font-size:11px;color:var(--muted);white-space:nowrap}.reader-workspace .rw-search-panel button{border:0;padding:6px;font-size:12px;white-space:nowrap}
 .reader-workspace [hidden]{display:none!important}
-.rw-citation-return{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--reading-edge);font-size:12px;color:var(--muted)}
-.reader-workspace .rw-citation-return button{border:0;padding:4px 0;color:var(--accent);font-size:12px}
 .rw-search-empty{padding:32px 0;color:var(--muted);font-size:14px}
 /* A single, compact transport shares the transcript's reading measure. */
 .reader-workspace.rw-has-player{padding-bottom:32px}
@@ -136,6 +134,11 @@
 .reader-workspace a:focus-visible{text-decoration:underline;text-decoration-thickness:2px}
 .reader-workspace :is(input,textarea):focus-visible{border-color:var(--accent)}
 @media(max-width:600px){
+ .reader-workspace .rw-content-switch{gap:4px}
+ .reader-workspace .rw-content-switch :is(.rw-search-trigger,.rw-ai-button){justify-content:center;min-width:44px;min-height:44px}
+ .reader-workspace .rw-mode-tabs{gap:12px}
+ .reader-workspace .rw-mode-tabs button{min-width:44px;justify-content:center}
+ .reader-workspace .rw-search-panel input{font-size:16px}
  .rw-document-meta{gap:6px 14px}.reader-workspace .rw-document-meta .rw-source-entry{margin-left:0}
  .rw-dialog{padding:18px;max-height:calc(100dvh - 24px)}
  .rw-tool-nav{gap:2px}.reader-workspace .rw-tool-nav button{padding:9px 8px;font-size:12px}
@@ -155,7 +158,22 @@
 .rw-selection .rw-dialog label{display:block;margin-block:12px}
 .rw-speech:not(.rw-playing):hover{background:var(--reading-selected);border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
 .rw-original::highlight(coconut-word-selection),.rw-original ::highlight(coconut-word-selection){background:var(--accent);color:var(--surface)}
-@media(max-width:600px),(pointer:coarse){.reader-workspace .rw-selection>button{min-height:44px;padding-inline:10px}}
+.rw-reading-pane[data-citing] .rw-passage .rw-current{text-decoration:underline var(--accent);text-underline-offset:.24em}
+.rw-note blockquote{margin:0 0 16px;padding:0 12px;border-inline-start:3px solid var(--accent);max-height:18dvh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;font-size:15px;line-height:1.65}
+.reader-workspace .rw-note textarea{font-size:16px;line-height:1.55;resize:vertical;border-radius:6px}
+.rw-note-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.reader-workspace .rw-note-actions button{min-height:44px;padding:0 16px;border-radius:6px}
+.reader-workspace .rw-note-actions button:last-child{background:var(--accent);color:var(--surface)}
+.reader-workspace .rw-note-actions button:last-child:focus-visible{text-decoration:underline;text-underline-offset:4px}
+@media(max-width:600px),(pointer:coarse){
+ .reader-workspace .rw-dialog-heading button,.reader-workspace .rw-selection>button{min-height:44px;min-width:44px}
+ .rw-selection{gap:0;padding:3px}
+ .reader-workspace .rw-selection>button{padding-inline:6px}
+}
+@media(max-width:415px){
+ .rw-selection{display:grid;grid-template-columns:repeat(4,1fr);width:min(100dvw - 24px,340px)}
+ .rw-selection>button:last-child{grid-column:4}
+}
 
 ::highlight(coconut-search){background:#f2dd90;color:#292716}
 ::highlight(coconut-search-active){background:#fdaf52;color:#292716;text-decoration:underline}
@@ -210,7 +228,7 @@
  .rw-search-panel{gap:4px;padding-block:6px}
  .rw-search-panel>label{min-width:0}
  .reader-workspace .rw-search-panel input{padding:7px}
- .reader-workspace .rw-search-panel button{min-width:32px;min-height:40px}
+ .reader-workspace .rw-search-panel button{min-width:40px;min-height:44px}
  .rw-search-count{max-width:6em;white-space:normal}
 }
 .reader-workspace .rw-document-meta .rw-source-entry{font-size:13px;min-height:36px;margin-left:auto}

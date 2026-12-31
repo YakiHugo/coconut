@@ -78,6 +78,11 @@ test('selected and keyboard-chosen speech starts continuous playback, follows an
         await act(async()=>{player.currentTime=1;player.dispatchEvent(new w.Event('timeupdate'));});
         assert.equal(player.currentTime,1,'playback continues past the selected speech and its former trailing context');
         assert.equal(player.paused,false);assert.equal(pauses,beforeBoundary);
+        const swipe=target=>act(async()=>target.dispatchEvent(new w.Event('touchmove',{bubbles:true})));
+        await swipe(host.querySelector('input[aria-label="播放进度"]'));
+        assert.equal(button('定位并跟随原声').getAttribute('aria-pressed'),'true','scrubbing keeps playback follow enabled');
+        await swipe(original);
+        assert.equal(button('定位并跟随原声').getAttribute('aria-pressed'),'false','swiping the transcript still takes over');
         await act(async()=>{host.querySelector('.rw-player-play').dispatchEvent(new w.PointerEvent('pointerdown',{bubbles:true}));player.pause();});
         assert.equal(button('从所选位置播放'),null,'using the transport does not recreate selection controls');
         await act(async()=>{original.focus();original.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));});

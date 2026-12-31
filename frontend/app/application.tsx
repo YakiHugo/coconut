@@ -23,6 +23,7 @@ import {ToastProvider, useToast} from './toast';
 import {ActivityCenter,type TaskOverview} from './activity';
 import { ReaderWorkspace } from '../reader-workspace/workspace';
 import '../reader-workspace/workspace.css';
+import '../reader-workspace/player.css';
 import {useReadingPreferences} from '../reading-preferences/preferences';
 import '../reading-preferences/preferences.css';
 export function Application({ store,storageSettings }: {

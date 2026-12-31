@@ -19,7 +19,7 @@ export function Settings({store,preferences,open,onOpenChange,onExportBackup,sto
     },[onOpenChange]);
     return <div className="app-settings" ref={host} data-open={open||undefined}
         onKeyDown={event=>{if(open&&event.key==='Escape'&&!event.defaultPrevented&&!event.nativeEvent.isComposing){event.preventDefault();event.stopPropagation();close();}}}>
-        <button ref={trigger} type="button" className="app-settings-trigger" aria-expanded={open} aria-haspopup="dialog" onClick={()=>onOpenChange(!open)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="var(--surface)"/><circle cx="15" cy="17" r="3" fill="var(--surface)"/></svg>设置</button>
+        <button ref={trigger} type="button" className="app-settings-trigger" aria-expanded={open} aria-haspopup="dialog" onClick={()=>onOpenChange(!open)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="var(--surface)"/><circle cx="15" cy="17" r="3" fill="var(--surface)"/></svg><span className="toolbar-label">设置</span></button>
         <section className="settings-panel" role={open?'dialog':undefined} aria-label="设置" hidden={!open}>
             <header className="settings-heading"><div><h2>设置</h2></div><button type="button" aria-label="关闭设置" onClick={close}>×</button></header>
             <div className="settings-group"><div><h2>阅读与外观</h2></div><div><ReadingPreferences controller={preferences} expanded/></div></div>

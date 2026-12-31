@@ -42,6 +42,10 @@ export function Discover({ store }: {
     const [busy,setBusyState]=useState(false),[review,setReview]=useState<{key:string;revision:number}|null>(null),[attaching,setAttaching]=useState(false);
     const [failure,setFailure]=useState<{diagnostic:CaptionFailureDiagnostic|null;original:string|null;audio?:VideoAudioFallback|null}|null>(null);
     const parsedLink = parseSourceLink(url);
+    const sourceInput = useRef<HTMLInputElement>(null);
+    const episodeInput = useRef<HTMLInputElement>(null);
+    const sourceGesture = useRef(0);
+    const canPaste = !url && typeof navigator.clipboard?.readText === 'function';
     const reviewChoice=useReadingReviewChoice(!!parsedLink);
     const interrupted = /^读取已(?:取消|暂停)/.test(error);
     const subtitleTokenRequired = failure?.diagnostic?.reason === 'subtitle_token_required';
@@ -178,9 +182,36 @@ export function Discover({ store }: {
         finally{if(combinedStop.current===stop)combinedStop.current=null;if(owner.current===controller){owner.current=null;setBusy(false);}}
     };
     const changeURL=(value:string)=>{cancel();setReview(null);updateSession({url:value,episodeQuery:'',episodeLimit:20,selection:null,tracks:{},receipt:null,attempt:null,error:'',language:'',languageChoices:[],languageRequired:false,lossReviewed:false});};
+    const invalidLink=()=>{
+        sourceInput.current?.focus();
+        notify({message:'请粘贴一个有效的播客或视频链接。',tone:'error'});
+    };
+    const pasteLink=async(event:React.MouseEvent<HTMLButtonElement>)=>{
+        // An immediately resolved clipboard read can turn this button into
+        // a submit button before the browser runs its default click action.
+        event.preventDefault();
+        // Permission prompts can outlive the input, a file choice or the entire page.
+        const gesture=sourceGesture.current;
+        const current=()=>mounted.current&&sessionRef.current===session&&sourceGesture.current===gesture;
+        let text:string;
+        try {
+            text=await navigator.clipboard.readText();
+        } catch {
+            if(current()){
+                sourceInput.current?.focus();
+                notify({message:'无法读取剪贴板，请在输入框中粘贴链接。',tone:'info'});
+            }
+            return;
+        }
+        if(!current())return;
+        const parsed=parseSourceLink(text);
+        if(!parsed){invalidLink();return;}
+        changeURL(parsed.url);
+    };
     const submitLink=(combined=false)=>{
         const parsed=parseSourceLink(sessionRef.current.url);
-        if(!parsed){notify({message:'请粘贴一个有效的播客或视频链接。',tone:'error'});return;}
+        if(!parsed){invalidLink();return;}
+        sourceInput.current?.blur();
         if(parsed.url!==sessionRef.current.url)updateSession({url:parsed.url});
         void request({url:parsed.url,...(language?{language}:{}),...(combined?{transcribe:true as const}:{})});
     };
@@ -212,15 +243,26 @@ export function Discover({ store }: {
         finally{store.setActivity('source-attach',null);if(mounted.current)setAttaching(false);}
     };
     return <section className="discover" aria-labelledby="discover-title">
-  <div className="discover-hero">
+  <div className="discover-hero" onClickCapture={()=>{sourceGesture.current++;}}>
   <CoconutWordmark/>
   <form className="source-composer" onSubmit={event => {event.preventDefault();submitLink();}} aria-busy={busy}>
     <label className="visually-hidden" htmlFor="source-url">播客或视频链接</label>
     <div className="source-row">
-      <button className="source-add" aria-label="打开音频或视频文件" data-native-command="open-local-media" type="button" disabled={busy||attaching} onClick={localImport.pickMedia}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-      <input id="source-url" disabled={attaching} type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={8192} value={url} onChange={event=>changeURL(event.target.value)} onPaste={event=>{const text=event.clipboardData.getData('text'),parsed=parseSourceLink(text);if(parsed){event.preventDefault();changeURL(parsed.url);}}} placeholder="粘贴播客或视频链接…"/>
+      <button className="source-add" aria-label="打开音频或视频文件" data-native-command="open-local-media" type="button" disabled={busy||attaching} onClick={localImport.pickMedia}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="m20 11-8.5 8.5a6 6 0 0 1-8.5-8.5l8.5-8.5a4 4 0 0 1 5.7 5.7l-8.5 8.5a2 2 0 0 1-2.8-2.8l8-8"/></svg>
+      </button>
+      <input ref={sourceInput} id="source-url" disabled={attaching} type="text" inputMode="url" enterKeyHint="go"
+        autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} maxLength={8192} value={url}
+        onChange={event=>changeURL(event.target.value)} onPaste={event=>{
+            const text=event.clipboardData.getData('text'),parsed=parseSourceLink(text);
+            if(parsed){event.preventDefault();changeURL(parsed.url);}
+            // A single-line input would join distinct links separated by newlines.
+            else if(/[\r\n]/.test(text)){event.preventDefault();invalidLink();}
+        }} placeholder={canPaste?'播客或视频链接':'粘贴播客或视频链接'}/>
       {parsedLink&&<span className="source-kind">{parsedLink.label}</span>}
-      {busy?<button className="source-submit source-stop" type="button" aria-label="取消读取" onClick={event=>{event.preventDefault();const combined=combinedStop.current;if(combined)combined.cancel=true;cancel();setError(combined?'已停止等待，请在来源任务中核对取消状态。':'读取已取消。可重试上次读取。');}}><span aria-hidden="true"/><span className="visually-hidden">取消读取</span></button>:<button className="source-submit" disabled={!url.trim()||attaching} type="submit" aria-label="打开链接"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button>}
+      {busy?<button className="source-submit source-stop" type="button" aria-label="取消读取" onClick={event=>{event.preventDefault();const combined=combinedStop.current;if(combined)combined.cancel=true;cancel();setError(combined?'已停止等待，请在来源任务中核对取消状态。':'读取已取消。可重试上次读取。');}}><span aria-hidden="true"/><span className="visually-hidden">取消读取</span></button>
+        :canPaste?<button className="source-submit" type="button" aria-label="粘贴链接" onClick={pasteLink}>粘贴</button>
+        :<button className="source-submit" disabled={!url.trim()||attaching} type="submit" aria-label="打开链接">打开</button>}
     </div>
     {busy&&<div className="source-hint"><span role="status" className="source-progress"><span aria-hidden="true"/>正在读取来源…</span></div>}
     <ReadingReviewChoice value={reviewChoice} when="取得文字稿后" disabled={busy||attaching}/>
@@ -236,7 +278,20 @@ export function Discover({ store }: {
   </section>}
   {(!error||busy||languageRequired)&&<p className="source-error" hidden>{error}</p>}
   {languageRequired&&<section aria-label="选择视频原语言"><h2 ref={languageHeading} tabIndex={-1}>确认视频原语言</h2><p>请选择视频原语言。可用字幕语言不一定是原语言。</p>{languageChoices.length>0?<ChoicePicker label="视频原语言" value={language} options={[{value:'',label:'请选择原语言'},...languageChoices.map(code=>({value:code,label:code}))]} onChange={language=>{cancel();updateSession({language,error,receipt:null,lossReviewed:false});}}/>:<p>字幕服务未返回可选语言，请更新后重试。</p>}{languageChoices.length>0&&<button disabled={busy||!languageChoices.includes(language)} onClick={()=>void request({...session.attempt!,language})}>按所选原语言重试</button>}</section>}
-  {selection&&<section className="episode-list" aria-label="选择播客单集"><h2>{selection.title||'选择一集开始'}</h2>{selection.feed_url&&<div className="feed-refresh"><p className="quiet">{checkLabel?'上次检查：'+checkLabel:''}</p><button disabled={busy||attaching} onClick={()=>void request({url,feed:selection.feed_url})}>刷新节目列表</button></div>}{selection.feeds?.map(feed=><button key={feed.url} disabled={busy||attaching} onClick={()=>{changeURL(feed.url);void request({url:feed.url});}}>{feed.title}</button>)}{selection.truncated&&<p className="episode-warning" role="status">来源列表不完整，搜索仅限当前列表。</p>}{Boolean(selection.warnings?.length)&&<div className="episode-warnings"><ul>{selection.warnings!.map((warning,index)=><li key={index}>{warning}</li>)}</ul></div>}{Boolean(selection.episodes?.length)&&<div className="episode-browser"><label htmlFor="episode-query">查找当前列表的单集</label><input id="episode-query" type="search" value={episodeQuery} disabled={busy||attaching} onChange={event=>updateSession({episodeQuery:event.target.value,episodeLimit:20})} placeholder="按单集标题查找"/>{episodeQuery&&<button disabled={busy||attaching} onClick={()=>updateSession({episodeQuery:'',episodeLimit:20})}>清空单集搜索</button>}<p role="status">匹配 {filteredEpisodes.length} 集 · 已显示 {visibleEpisodes.length} 集</p>{!filteredEpisodes.length&&<p>没有匹配的单集。</p>}</div>}{visibleEpisodes.map(episode=>{
+  {selection&&<section className="episode-list" aria-label="选择播客单集"><h2>{selection.title||'选择一集开始'}</h2>{selection.feed_url&&<div className="feed-refresh"><p className="quiet">{checkLabel?'上次检查：'+checkLabel:''}</p><button disabled={busy||attaching} onClick={()=>void request({url,feed:selection.feed_url})}>刷新节目列表</button></div>}{selection.feeds?.map(feed=><button key={feed.url} disabled={busy||attaching} onClick={()=>{changeURL(feed.url);void request({url:feed.url});}}>{feed.title}</button>)}{selection.truncated&&<p className="episode-warning" role="status">来源列表不完整，搜索仅限当前列表。</p>}{Boolean(selection.warnings?.length)&&<div className="episode-warnings"><ul>{selection.warnings!.map((warning,index)=><li key={index}>{warning}</li>)}</ul></div>}
+    {Boolean(selection.episodes?.length)&&<div className="episode-browser">
+      <label htmlFor="episode-query" className="visually-hidden">查找当前列表的单集</label>
+      <input ref={episodeInput} id="episode-query" type="search" value={episodeQuery} disabled={busy||attaching}
+        onChange={event=>updateSession({episodeQuery:event.target.value,episodeLimit:20})} placeholder="按单集标题查找"/>
+      {episodeQuery&&<button disabled={busy||attaching} onClick={()=>{
+          episodeInput.current?.focus();
+          updateSession({episodeQuery:'',episodeLimit:20});
+      }}><span className="visually-hidden">清空单集搜索</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M5 5l10 10M5 15 15 5"/></svg></button>}
+      <p role="status">{filteredEpisodes.length?
+        `${episodeQuery?'匹配':'共'} ${filteredEpisodes.length} 集${visibleEpisodes.length<filteredEpisodes.length?' · 已显示 '+visibleEpisodes.length+' 集':''}`
+        :'没有匹配的单集。'}</p>
+    </div>}
+    {visibleEpisodes.map(episode=>{
       const supported=(episode.transcripts||[]).filter(track=>track.supported&&track.url);
       const available=Array.from(new Map(supported.filter(track=>!track.selection_conflict).map(track=>[track.url,track])).values());
       const selectedTrack=available.some(track=>track.url===tracks[episode.id])?tracks[episode.id]:'';

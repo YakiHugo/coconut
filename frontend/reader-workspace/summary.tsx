@@ -19,7 +19,7 @@ type SummaryDomain = {
 };
 type SummaryProps = {
     doc: ReaderDocument;
-    onNavigate: (cueId: string) => void;
+    onNavigate: (cueId: string, origin: HTMLButtonElement) => void;
     onReturn: () => void;
     onOpenSummary?: () => void;
     selectedCueId?: string;
@@ -103,7 +103,7 @@ export function SummaryText({text, citations, batched, onNavigate}: {
         if (!link.cue || !onNavigate) return <sup key={index}>[{link.number}]</sup>;
         return <button key={index} type="button" className="rw-inline-citation"
             aria-label={`核对引用 ${link.number}，${time(link.cue.start)}`}
-            onClick={() => onNavigate(part)}>{link.number}</button>;
+            onClick={event => onNavigate(part, event.currentTarget)}>{link.number}</button>;
     });
     const inline = (value: string) => value.split(bold).map((part, index) =>
         index % 2 ? <strong key={index}>{cite(part)}</strong> : cite(part));
@@ -203,10 +203,10 @@ export function ReaderSummary({doc, onNavigate, onReturn, onOpenSummary, selecte
                         <span>{number}</span>
                         <div>
                             <button type="button" aria-current={selectedCueId === id ? 'location' : undefined}
-                                onClick={() => onNavigate(id)}>{time(cue.start)} · 核对原文</button>
+                                onClick={event => onNavigate(id, event.currentTarget)}>{time(cue.start)} · 核对原文</button>
                             {cue.speaker && <small>{cue.speaker}</small>}
                             {canListen && onListen && <button type="button" className="rw-citation-listen"
-                                aria-label={'回听摘要引用 · ' + time(cue.start)} onClick={() => {onNavigate(id); onListen(cue);}}>
+                                aria-label={'回听摘要引用 · ' + time(cue.start)} onClick={event => {onNavigate(id, event.currentTarget); onListen(cue);}}>
                                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3v14l11-7z"/></svg>回听
                             </button>}
                         </div>
