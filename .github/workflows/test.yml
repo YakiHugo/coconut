@@ -1,4 +1,4 @@
-name: Regression tests
+name: Coconut checks
 on:
   push:
     branches: [main]
@@ -9,7 +9,31 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.select.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci_plan.py >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check routing and workflow safety
+        run: |
+          python3 -m pip install --disable-pip-version-check --no-input --only-binary=:all: --no-deps PyYAML==6.0.3
+          python3 -m unittest tests.test_ci
   regression:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.checks), 'regression')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -23,15 +47,97 @@ jobs:
           node-version: '22'
           cache: pnpm
       - run: pnpm --filter . install --frozen-lockfile --ignore-scripts
-      - run: pnpm run check:reader-ui
-      - run: python scripts/reader_assets.py --check
-      - name: Install the pinned workflow-test parser
+      - name: Check types, compiled UI and asset references
+        if: contains(fromJSON(needs.plan.outputs.checks), 'ui')
         run: |
-          python -m pip install --disable-pip-version-check --no-input --only-binary=:all: --no-deps PyYAML==6.0.3
+          pnpm run check:reader-ui
+          python scripts/reader_assets.py --check
       - name: Install acoustic clustering, audio decoding and word-boundary dependencies
+        if: contains(fromJSON(needs.plan.outputs.checks), 'python')
         run: |
-          python -m pip install --disable-pip-version-check --no-input --only-binary=:all: --no-deps numpy==2.5.4 rjieba==0.2.2 av==16.1.0
-      - run: python -m unittest discover -s tests -v
-      - run: pnpm test
-      - run: pnpm run test:react
-      - run: pnpm run test:service
+          python -m pip install --disable-pip-version-check --no-input --only-binary=:all: --no-deps numpy==2.5.4 rjieba==0.2.2 av==16.1.0 PyYAML==6.0.3
+          python -m unittest discover -s tests -v
+      - if: contains(fromJSON(needs.plan.outputs.checks), 'reader')
+        run: pnpm test
+      - if: contains(fromJSON(needs.plan.outputs.checks), 'react')
+        run: pnpm run test:react
+      - if: contains(fromJSON(needs.plan.outputs.checks), 'service')
+        run: pnpm run test:service
+      - if: contains(fromJSON(needs.plan.outputs.checks), 'cli')
+        run: node --test tests/service-cli.test.mjs
+  bridge:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.checks), 'bridge')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm --filter . install --frozen-lockfile --ignore-scripts
+      - run: pnpm run test:desktop
+  browser:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.checks), 'browser')
+    uses: ./.github/workflows/browser-acceptance.yml
+    with:
+      extended: ${{ contains(fromJSON(needs.plan.outputs.checks), 'extended') }}
+  captions:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.checks), 'captions')
+    uses: ./.github/workflows/caption-helper-proof.yml
+  desktop:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.checks), 'desktop')
+    uses: ./.github/workflows/desktop.yml
+  container:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.checks), 'container')
+    uses: ./.github/workflows/service-deployment.yml
+
+  # A skipped required check is considered passing by GitHub. Verify the
+  # selected jobs explicitly, even if a prerequisite failed or was cancelled.
+  gate:
+    name: Coconut CI
+    needs: [plan, regression, bridge, browser, captions, desktop, container]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          selected = json.loads(jobs["plan"]["outputs"]["checks"])
+          for name, job in jobs.items():
+              expected = "success" if name == "plan" or name in selected else "skipped"
+              if job["result"] != expected:
+                  raise SystemExit(f"{name}: expected {expected}, got {job['result']}")
+          PY
+  publish-developer-release:
+    needs: [gate, desktop]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Coconut-macOS-unsigned
+          path: release-assets
+      - name: Publish verified unsigned development assets from this run
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { pathToFileURL } = require('node:url');
+            const { readFile } = require('node:fs/promises');
+            const { publishDesktopRelease } = await import(pathToFileURL(`${process.env.GITHUB_WORKSPACE}/scripts/publish_desktop_release.mjs`));
+            const { version } = JSON.parse(await readFile('desktop/package.json', 'utf8'));
+            await publishDesktopRelease({github,context,core,version});

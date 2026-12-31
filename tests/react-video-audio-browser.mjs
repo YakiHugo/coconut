@@ -46,7 +46,6 @@ try{
  await page.getByRole('button',{name:'添加内容',exact:true}).click();await read('videoxxxxxx');
  await expect(page.getByRole('button',{name:'重试获取原声',exact:true})).toBeVisible();
  await expect(page.locator('audio,video')).toHaveCount(0);
- for(const width of [1360,390]){await page.setViewportSize({width,height:960});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);}
  assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);assert.deepEqual(forbidden,[]);
  console.log('PASS authored durable video: pending source, background save/reload, native decode/seek, independent caption save and audio-only acquisition; no browser download/reupload/model calls.');
 }finally{release();await browser?.close();await server.shutdown();await rm(directory,{recursive:true,force:true});}

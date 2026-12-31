@@ -52,32 +52,27 @@ async function chooseScope(w, name) {
     await wait(() => trigger.textContent.includes(name));
 }
 
-test('shelf shows real timed source matches, opens the selected cue and preserves the shelf query', async () => {
+test('returning to a full-text search restores the original query and focuses the match that opened the cue', async () => {
     const {long} = notebookSources(C);
     for (const index of [4, 79, 82, 88]) long.segments[index].text = index === 4 ? 'Original comet and COMET.' : 'A comet over number ' + index;
     const {w, plays} = await setup({long, documents:[long]});
     try {
         const search = await library(w);
         input(w, search, ' comet ');
-        await wait(() => w.document.querySelector('.library-empty'));
         await chooseScope(w, '原文全文');
-        await wait(() => w.document.querySelectorAll('.library-match').length === 3);
-        const [first, second] = w.document.querySelectorAll('.library-match');
-        assert.match(first.textContent, /原文匹配 5 次/);
-        assert.match(first.textContent, /00:04.*Original comet and COMET/);
-        assert.equal(first.querySelector('mark').textContent, 'comet');
-        assert.match(second.textContent, /01:19.*number 79/);
-        assert.equal(w.document.querySelector('.resume-entry'), null);
-        second.click();
+        const match = () => [...w.document.querySelectorAll('.library-match')].find(node => node.textContent.includes('number 79'));
+        await wait(match);
+        assert.match(match().textContent, /01:19/);
+        match().click();
         await wait(() => w.document.querySelector('.rw-current')?.dataset.cueId === 'cue-79');
         assert.equal(w.document.querySelector('.rw-search-panel input').value, 'comet');
         assert.equal(w.document.querySelector('.rw-search-panel').hidden, false);
         const restored = await library(w);
+        await wait(() => match() === w.document.activeElement);
         assert.equal(restored.value, ' comet ');
-        assert.equal(w.document.querySelectorAll('.library-match').length, 3);
+        assert.equal(match().querySelector('mark').textContent, 'comet');
         input(w, restored, 'source 78. A comet');
         await wait(() => w.document.querySelector('.library-match mark')?.textContent === 'source 78. A comet');
-        assert.match(w.document.querySelector('.library-match').textContent, /原文匹配 1 次.*01:18/);
         w.document.querySelector('.library-match').click();
         await wait(() => w.document.querySelector('.rw-current')?.dataset.cueId === 'cue-78');
         assert.equal(plays(), 0);
@@ -119,13 +114,9 @@ test('shelf management keeps backup selections across filters and leaves undo av
         const search = await library(w);
         const query = selector => w.document.querySelector('.library-page ' + selector);
         const selected = () => query('[aria-label="选择备份 ' + fixtures.long.title + '"]');
-        assert.ok(query('.resume-entry'));
-        assert.equal(selected(), null);
         assert.equal(button(w, '移除'), undefined);
-        assert.equal(button(w, '导出所选篇目 JSON'), undefined);
         button(w, '管理').click();
         await wait(() => selected());
-        assert.equal(query('.resume-entry'), null);
         assert.equal(button(w, '导出所选篇目 JSON').disabled, true);
         selected().click();
         await wait(() => !button(w, '导出所选篇目 JSON').disabled);

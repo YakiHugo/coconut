@@ -1,11 +1,5 @@
 name: Public ingestion closure evidence
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/ingestion-public-proof.yml'
-      - 'scripts/live_ingestion_proof.mjs'
-      - 'scripts/public_video_caption_guard.py'
-      - 'tests/test_public_video_caption_guard.py'
   workflow_dispatch:
     inputs:
       run_asr:
@@ -36,22 +30,6 @@ jobs:
 # a transcription pass. Source bodies remain transient; only caption metadata
 # reports may be uploaded. Blocked/unverified source checks fail rather than skip.
 
-  reader-assets:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: pnpm --filter . install --frozen-lockfile --ignore-scripts
-      - run: pnpm exec tsc -p frontend/tsconfig.json
-      - run: node --test tests/react-ingestion-media.test.mjs tests/react-ingestion-binding.test.mjs tests/react-ingestion-jobs.test.mjs tests/react-video-audio.test.mjs tests/desktop-video-audio.test.mjs
-      - run: python -m unittest discover -s tests -p 'test_public_video_media.py' -v
-      - run: pnpm run build:reader-ui
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: node tests/react-video-audio-browser.mjs
   source-preflight:
     if: github.event_name == 'workflow_dispatch' && inputs.run_asr == true
     runs-on: ubuntu-latest

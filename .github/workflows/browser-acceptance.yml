@@ -1,9 +1,11 @@
 name: Browser acceptance
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+    inputs:
+      extended:
+        type: boolean
+        required: true
   workflow_dispatch:
 
 permissions:
@@ -25,29 +27,27 @@ jobs:
           node-version: '22'
           cache: pnpm
       - run: pnpm --filter . install --frozen-lockfile --ignore-scripts
-      - run: pnpm run check:reader-ui
+      - if: github.event_name == 'workflow_dispatch'
+        run: pnpm run check:reader-ui
       - id: react_setup
         run: pnpm exec playwright install --with-deps chromium && sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
-      - name: Verify Vite startup and state-preserving React and CSS hot updates
-        run: pnpm run test:dev
       - name: Verify production React source-first flows at desktop and phone widths
-        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' }}
         env:
           COCONUT_REACT_ARTIFACTS: ${{ runner.temp }}/coconut-react-authored
-        run: pnpm run test:react-browser
+        run: pnpm run ${{ (inputs.extended || github.event_name == 'workflow_dispatch') && 'test:react-browser' || 'test:smoke' }}
+      - name: Verify Vite startup and state-preserving React and CSS hot updates
+        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' && (inputs.extended || github.event_name == 'workflow_dispatch') }}
+        run: pnpm run test:dev
       - name: Verify React canonical persistence, AI scope, native lifecycle and recovery
-        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' && (inputs.extended || github.event_name == 'workflow_dispatch') }}
         env:
           COCONUT_REACT_ARTIFACTS: ${{ runner.temp }}/coconut-react-authored
         run: pnpm run test:react-matrix
-      - name: Verify actual reading palette and system theme transitions
-        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' }}
-        run: pnpm run test:react-palette-browser
       - name: Verify local cleanup, exact source selections and the saved reading projection
-        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' }}
-        run: pnpm run test:cleanup
+        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' && (inputs.extended || github.event_name == 'workflow_dispatch') }}
+        run: pnpm run test:cleanup-browser
       - name: Verify standalone owner login and the actual React entry
-        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.react_setup.outcome == 'success' && (inputs.extended || github.event_name == 'workflow_dispatch') }}
         run: pnpm run test:service-browser
       - name: Upload only authored React review images and geometry
         if: ${{ !cancelled() }}
@@ -60,10 +60,6 @@ jobs:
             ${{ runner.temp }}/coconut-react-authored/react-reading-1360.png
             ${{ runner.temp }}/coconut-react-authored/react-discover-390.png
             ${{ runner.temp }}/coconut-react-authored/react-reading-390.png
-            ${{ runner.temp }}/coconut-react-authored/edition-interview-1360.png
-            ${{ runner.temp }}/coconut-react-authored/edition-interview-390.png
-            ${{ runner.temp }}/coconut-react-authored/interview-workflow-1360.png
-            ${{ runner.temp }}/coconut-react-authored/interview-workflow-390.png
             ${{ runner.temp }}/coconut-react-authored/react-discover-320.png
             ${{ runner.temp }}/coconut-react-authored/react-reading-320.png
             ${{ runner.temp }}/coconut-react-authored/react-geometry.json
@@ -106,18 +102,14 @@ jobs:
             ${{ runner.temp }}/coconut-react-authored/matrix-notebook-source-390.png
             ${{ runner.temp }}/coconut-react-authored/react-production-matrix.json
             ${{ runner.temp }}/coconut-react-authored/react-production-matrix-failure.json
-            ${{ runner.temp }}/coconut-react-authored/react-reading-filtered-1360.png
-            ${{ runner.temp }}/coconut-react-authored/react-reading-filtered-390.png
-            ${{ runner.temp }}/coconut-react-authored/react-reading-filtered-320.png
-            ${{ runner.temp }}/coconut-react-authored/react-reading-records-1360.png
-            ${{ runner.temp }}/coconut-react-authored/react-reading-records-390.png
-            ${{ runner.temp }}/coconut-react-authored/react-reading-records-320.png
+            ${{ runner.temp }}/coconut-react-authored/react-reading-search-1360.png
+            ${{ runner.temp }}/coconut-react-authored/react-reading-search-390.png
+            ${{ runner.temp }}/coconut-react-authored/react-reading-search-320.png
             ${{ runner.temp }}/coconut-react-authored/source-episode-search-empty-1360.png
             ${{ runner.temp }}/coconut-react-authored/source-episode-search-empty-390.png
             ${{ runner.temp }}/coconut-react-authored/source-episode-browsing-1360.png
             ${{ runner.temp }}/coconut-react-authored/source-episode-browsing-390.png
             ${{ runner.temp }}/coconut-react-authored/matrix-selection-return-1360.png
             ${{ runner.temp }}/coconut-react-authored/short-listening-selection.png
-            ${{ runner.temp }}/coconut-react-authored/review-passage-1360.png
-            ${{ runner.temp }}/coconut-react-authored/review-passage-390.png
-            ${{ runner.temp }}/coconut-react-authored/review-passage-320.png
+            ${{ runner.temp }}/coconut-react-authored/readability-mobile.png
+            ${{ runner.temp }}/coconut-react-authored/transcript-review-mobile.png

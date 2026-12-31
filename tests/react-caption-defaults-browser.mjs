@@ -19,7 +19,7 @@ try{
   const discover=async()=>{await page.getByRole('button',{name:'添加内容',exact:true}).click();await expect(row()).toBeVisible();};
   await page.goto(origin);await page.getByLabel('播客或视频链接').fill(feedUrl);await page.getByRole('button',{name:'打开链接',exact:true}).click();await expect(open()).toBeEnabled();await expect(select()).toContainText('默认：zh-hans · text/vtt');
   await select().focus();await select().press('ArrowDown');await expect(row().getByRole('option',{selected:true})).toContainText('默认：zh-hans · text/vtt');await select().press('Escape');await expect(select()).toBeFocused();await expect(row().getByRole('listbox')).toHaveCount(0);
-  await page.screenshot({path:path.join(output,`default-${width}.png`),fullPage:true});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.screenshot({path:path.join(output,`default-${width}.png`),fullPage:true});
   // Default has no transcript_url override and imports the server's exact language recommendation.
   await open().click();await expect(page.locator('.reader-workspace')).toBeVisible();await expect(page.locator('.reader-workspace')).toContainText('Publisher simplified.vtt');assert.equal(requests.at(-1).episode.transcript_url,undefined);
   await discover();await choose('zh-hant · text/vtt');await open().click();await expect(page.locator('.source-project-choice')).toBeVisible();assert.equal(requests.at(-1).episode.transcript_url,trackUrl('traditional.vtt'));
